@@ -154,7 +154,7 @@ The experiments answer three research questions:
 | Update replay | 2 | S1–S4 | S1–S4 | Finalists |
 | Cluster configuration | 3 | | | Best read layout |
 
-Finalists are the best layout for reading (lowest median p95 latency across the seven queries) and the best for updating (highest update throughput). If one layout wins both, the runner-up on the closer measure joins it. A layout that was cut still goes to 1 TB if it was closing the gap from 10 GB to 100 GB.
+Finalists are the best layout for reading (lowest median p90 latency across the seven queries) and the best for updating (highest update throughput). If one layout wins both, the runner-up on the closer measure joins it. A layout that was cut still goes to 1 TB if it was closing the gap from 10 GB to 100 GB.
 
 **Update replay** applies January to April 2025 events, in time order, to a loaded 2024 index. It shows what a change costs in each layout: one document in S1 and S4, a document plus every copy in S2, and a whole pull request in S3. Each repetition starts from the same 2024 index: an untouched, write-blocked copy is kept, and the replay runs on a fresh clone of it.
 
@@ -167,7 +167,7 @@ Finalists are the best layout for reading (lowest median p95 latency across the 
 | Correctness | pass, fail or limit per query and layout | `check_answers` | 1 |
 | Ingestion throughput | docs/s and MB/s | `index_bulk` | 2, 3 |
 | Storage | index size ÷ raw size, merged | `measure_storage` | 2 |
-| Query latency | p50, p95 and p99 in ms | Rally | 2, 3 |
+| Query latency | p50, p90 and p99 in ms | Rally | 2, 3 |
 | Query throughput | queries/s at a fixed number of clients | Rally | 2, 3 |
 | Update throughput | events/s | Replay runner | 2 |
 | Write amplification | documents written per event | Replay runner | 2 |
@@ -179,7 +179,7 @@ Finalists are the best layout for reading (lowest median p95 latency across the 
 - Warm-up runs, then 5 repetitions of every test.
 - Layouts are interleaved rather than run back to back, so a slow period on the hardware does not land on one layout.
 - Cold runs (after a restart) and warm runs are reported separately.
-- Reported: the median, p95, p99 and the spread between repetitions.
+- Reported: the median, p90, p99 and the spread between repetitions.
 - The heap is fixed at 31 GB on every node. Elasticsearch and Java versions, heap size and machine type are recorded with every result.
 
 ### Hypotheses

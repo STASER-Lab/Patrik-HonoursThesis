@@ -14,9 +14,12 @@ fi
 params=$1 report=$2
 shift 2
 repo=$(cd "$(dirname "$0")/../.." && pwd)
+race_id=$(cat /proc/sys/kernel/random/uuid)
 
-exec "${ESRALLY:-$HOME/.venvs/esrally/bin/esrally}" race --pipeline=benchmark-only \
+"${ESRALLY:-$HOME/.venvs/esrally/bin/esrally}" race --pipeline=benchmark-only \
+  --race-id="$race_id" \
   --track-path="$repo/benchmark/rally/track" --track-params="$params" \
   --target-hosts="${ES_URL#*://}" \
   --client-options="use_ssl:true,verify_certs:true,ca_certs:'$ES_CA_CERTS',basic_auth_user:'$ES_USER',basic_auth_password:'$ES_PASSWORD'" \
   --report-file="$report" --on-error=abort "$@"
+cp "$HOME/.rally/benchmarks/races/$race_id/race.json" "${report%.*}.json"

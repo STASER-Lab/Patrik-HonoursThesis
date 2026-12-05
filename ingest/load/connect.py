@@ -15,7 +15,7 @@ from pathlib import Path
 
 from elasticsearch import Elasticsearch
 
-RESULTS_DIR = Path("data/results")
+RESULTS_DIR = Path(os.getenv("HONS_RESULTS_DIR", "data/results"))
 
 
 def read_env_file(path: Path) -> dict[str, str]:
@@ -68,7 +68,7 @@ def environment(es) -> dict:
 
 
 def save_result(name: str, es, data: dict) -> Path:
-    """Write data/results/<name>-<time>.json and return its path"""
+    """Write <RESULTS_DIR>/<name>-<time>.json and return its path"""
     RESULTS_DIR.mkdir(parents=True, exist_ok=True)
     path = RESULTS_DIR / f"{name}-{datetime.now(UTC):%Y%m%d-%H%M%S}.json"
     path.write_text(json.dumps({"environment": environment(es), **data}, indent=2))
