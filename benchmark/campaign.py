@@ -1,0 +1,149 @@
+"""Run one tier's measurement protocol: loads, answer check, Rally and update
+replay over several repetitions, then storage.
+
+Every result goes to one folder of its own, data/results/<tier>-<name>/, through
+HONS_RESULTS_DIR, so `benchmark.analyse` reads exactly this campaign. The first
+failing step stops the campaign and prints its command. Within each repetition the
+layouts are rotated, as in Rally's params, so no layout always goes first.
+
+Order of one repetition: Rally latency, Rally throughput (both on the untouched 2024
+indexes), then per layout: reset, replay, reset (so the next step starts from 2024).
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import shlex
+import subprocess
+import sys
+from pathlib import Path
+
+from benchmark.rally.params import rotated
+from ingest.load.mappings import LAYOUTS
+
+PY = [sys.executable, "-m"]
+
+
+def _monitored(label: str, command: list[str]) -> list[str]:
+    return [*PY, "benchmark.monitor", "--label", label, "--", *command]
+
+
+def plan(
+    tier: str,
+    folder: Path,
+    layouts: tuple[str, ...],
+    repetitions: int,
+    loads: int = 0,
+    prepare: bool = True,
+    batch_events: int = 1000,
+    params_args: list[str] = (),
+    shards: int | None = None,
+    replicas: int = 0,
+) -> list[list[str]]:
+    steps: list[list[str]] = []
+    # Each timed load replaces the indexes. Stale base- copies then make the
+    # prepare step refuse, rather than replays starting from an older load.
+    for n in range(loads):
+        for s in rotated(layouts, n):
+            load = [*PY, "ingest.load.index_bulk", "--layout", s, "--tier", tier]
+            load += ["--shards", str(shards), "--replicas", str(replicas)]
+            steps.append([*load, "--recreate"])
+    steps.append(
+        [*PY, "benchmark.check_answers", "--tier", tier, "--layouts", ",".join(layouts)]
+    )
+    if prepare:
+        for s in layouts:
+            steps.append(
+                [
+                    *PY,
+                    "benchmark.replay.reset",
+                    "--layout",
+                    s,
+                    "--tier",
+                    tier,
+                    "--prepare",
+                ]
+            )
+    for r in range(repetitions):
+        params = folder / f"rally-params-r{r}.json"
+        steps.append(
+            [*PY, "benchmark.rally.params", "--tier", tier, "--repetition", str(r)]
+            + ["--layouts", ",".join(layouts), "--out", str(params), *params_args]
+        )
+        for challenge in ("latency", "throughput"):
+            report = folder / f"rally-{challenge}-r{r}.md"
+            race = ["bash", "benchmark/rally/race.sh", str(params), str(report)]
+            steps.append(
+                _monitored(
+                    f"rally-{challenge}-r{r}", race + [f"--challenge={challenge}"]
+                )
+            )
+        for s in rotated(layouts, r):
+            reset = [*PY, "benchmark.replay.reset", "--layout", s, "--tier", tier]
+            run = [*PY, "benchmark.replay.run", "--layout", s, "--tier", tier]
+            run += ["--batch-events", str(batch_events), "--repetition", str(r)]
+            steps += [reset, _monitored(f"replay-{s}-r{r}", run), reset]
+    steps.append([*PY, "benchmark.measure_storage", "--layout", "all", "--tier", tier])
+    return steps
+
+
+def main(argv: list[str] | None = None) -> int:
+    p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    p.add_argument("--tier", required=True)
+    p.add_argument("--name", required=True, help="campaign name, e.g. c1")
+    p.add_argument("--repetitions", type=int, default=5)
+    p.add_argument("--layouts", default=",".join(LAYOUTS))
+    p.add_argument("--loads", type=int, default=0, help="timed loads before the runs")
+    p.add_argument(
+        "--shards",
+        type=int,
+        help="primaries per index for --loads (at least one per data node)",
+    )
+    p.add_argument("--replicas", type=int, default=0)
+    p.add_argument(
+        "--skip-prepare", action="store_true", help="base- copies already exist"
+    )
+    p.add_argument("--batch-events", type=int, default=1000)
+    p.add_argument(
+        "--params-args",
+        default="",
+        help='extra benchmark.rally.params options, e.g. "--iterations 5"',
+    )
+    p.add_argument("--dry-run", action="store_true", help="print the plan only")
+    args = p.parse_args(argv)
+    if args.loads and not args.shards:
+        p.error("--loads needs --shards (shard placement skews layouts otherwise)")
+
+    folder = Path("data/results") / f"{args.tier}-{args.name}"
+    steps = plan(
+        args.tier,
+        folder,
+        tuple(args.layouts.split(",")),
+        args.repetitions,
+        loads=args.loads,
+        prepare=not args.skip_prepare,
+        batch_events=args.batch_events,
+        params_args=shlex.split(args.params_args),
+        shards=args.shards,
+        replicas=args.replicas,
+    )
+    print(f"Campaign folder {folder}, {len(steps)} steps")
+    if args.dry_run:
+        for i, cmd in enumerate(steps, 1):
+            print(f"{i:>3}  {shlex.join(cmd)}")
+        return 0
+    if folder.exists() and any(folder.iterdir()):
+        sys.exit(f"{folder} already holds results: pick a new --name")
+    folder.mkdir(parents=True, exist_ok=True)
+    env = {**os.environ, "HONS_RESULTS_DIR": str(folder)}
+    for i, cmd in enumerate(steps, 1):
+        print(f"\n=== step {i}/{len(steps)}: {shlex.join(cmd)}", flush=True)
+        if subprocess.run(cmd, env=env).returncode != 0:
+            sys.exit(f"Step {i} failed: {shlex.join(cmd)}")
+    print(f"\nDone. Next: python -m benchmark.analyse {folder} --tier {args.tier}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,100 @@
+import json
+
+import pytest
+
+from benchmark import analyse
+
+
+def race(rows):
+    """rows: (task, p50, p90, p99) for latency, or ("mix-sN", ops/s)"""
+    ops = []
+    for r in rows:
+        if r[0].startswith("mix-"):
+            ops.append({"task": r[0], "throughput": {"median": r[1]}})
+        else:
+            lat = {"50_0": r[1], "90_0": r[2], "99_0": r[3]}
+            ops.append({"task": r[0], "latency": lat, "error_rate": 0.0})
+    return {"results": {"op_metrics": ops}}
+
+
+def test_split_task_keeps_hyphens_in_the_repository_label():
+    assert analyse.split_task("q1-very-large-s4") == ("q1", "very-large", "s4")
+
+
+def test_stats_median_and_spread():
+    s = analyse.stats([10.0, 12.0, 11.0])
+    assert (s["median"], s["min"], s["max"], s["n"]) == (11.0, 10.0, 12.0, 3)
+    assert s["cv"] == pytest.approx(0.091, abs=1e-3)
+    assert analyse.stats([5.0])["cv"] is None
+
+
+def test_latency_scores_only_pairs_every_layout_answered():
+    races = {
+        0: race(
+            [
+                ("q1-small-s1", 1, 10, 20),
+                ("q1-small-s4", 1, 30, 40),
+                ("q1-big-s1", 1, 50, 60),  # s4 hit the row limit on q1-big
+                ("q2-small-s1", 1, 20, 30),
+                ("q2-small-s4", 1, 20, 30),
+            ]
+        ),
+        1: race(
+            [
+                ("q1-small-s1", 1, 14, 20),
+                ("q1-small-s4", 1, 30, 40),
+                ("q1-big-s1", 1, 50, 60),
+                ("q2-small-s1", 1, 20, 30),
+                ("q2-small-s4", 1, 22, 30),
+            ]
+        ),
+    }
+    lat = analyse.latency_summary(analyse.latency_rows(races), ["s1", "s4"])
+    assert lat["left_out"] == ["q1-big-s1"]
+    assert lat["pairs_compared"] == 2
+    assert lat["per_query_ms"]["q1"]["s1"]["p90"] == 12
+    assert lat["score_p90_ms"] == {"s1": 16, "s4": 25.5}
+
+
+def test_finalists_two_winners():
+    f = analyse.finalists({"s1": 30, "s2": 10}, {"s1": 500, "s2": 300})
+    assert f["finalists"] == ["s2", "s1"]
+
+
+def test_finalists_one_winner_takes_runner_up_from_the_closer_measure():
+    read = {"s1": 10, "s2": 11, "s3": 20}
+    update = {"s1": 500, "s2": 100, "s3": 250}
+    f = analyse.finalists(read, update)
+    assert f["finalists"] == ["s1", "s2"] and f["runner_up_from"] == "read"
+
+
+def test_correctness_reports_the_worst_status_per_query_and_layout():
+    check = {
+        "results": [
+            {"query": "q2", "layout": "s4", "status": "pass"},
+            {"query": "q2", "layout": "s4", "status": "limit"},
+            {"query": "q2", "layout": "s1", "status": "pass"},
+        ]
+    }
+    assert analyse.correctness(check) == {"q2": {"s4": "limit", "s1": "pass"}}
+
+
+def _write(folder, name, data):
+    (folder / name).write_text(json.dumps(data))
+
+
+def test_collect_refuses_two_results_for_one_run(tmp_path):
+    replay = {"events_per_s": 1, "write_amplification": {}}
+    _write(tmp_path, "replay-s1-t-r0-20260101-000000.json", replay)
+    _write(tmp_path, "replay-s1-t-r0-20260101-000100.json", replay)
+    with pytest.raises(SystemExit, match="More than one replay"):
+        analyse.collect(tmp_path, "t")
+
+
+def test_collect_ignores_monitors_of_failed_commands(tmp_path):
+    ok = {"label": "replay-s1-r0", "exit_code": 0, "nodes": {}}
+    _write(tmp_path, "monitor-replay-s1-r0-1.json", ok)
+    _write(tmp_path, "monitor-replay-s1-r0-2.json", {**ok, "exit_code": 1})
+    c = analyse.collect(tmp_path, "t")
+    assert list(c["monitors"]) == ["replay-s1-r0"]
+    assert c["monitors_failed_ignored"] == 1
