@@ -27,8 +27,8 @@ print(json.dumps({
     },
 }))' "$KEYS_FILE" | tooling sudo k3s kubectl apply -f -
 
-echo "==> Applying elasticsearch.yaml"
-tooling sudo k3s kubectl apply -f - < elasticsearch.yaml
+echo "==> Elasticsearch cluster (Default size. Change it later with apply-elasticsearch.sh)"
+./apply-elasticsearch.sh
 
 echo "==> Registering snapshot repository 'hons' (bucket $BUCKET)"
 tooling bash -s -- "$BUCKET" <<'REMOTE'

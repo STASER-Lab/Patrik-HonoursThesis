@@ -3,7 +3,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from ingest.load import index_bulk
+from ingest.load import connect, index_bulk
 from ingest.load.build_bulk import documents, write_bulk
 from ingest.load.index_bulk import batches
 from ingest.load.mappings import (
@@ -300,3 +300,41 @@ def test_load_runs_with_refresh_off_and_times_one_refresh_per_index(
     assert es.calls[-1][1]["settings"] == {"index": {"refresh_interval": None}}
     r = saved["indexes"][0]
     assert 0 <= r["refresh_seconds"] <= r["seconds"]
+
+
+def test_environment_records_each_nodes_heap_memory_limit_and_processors():
+    info = {
+        "n2": {"name": "hons-es-data-1", "os": {"allocated_processors": 16}},
+        "n1": {"name": "hons-es-data-0", "os": {"allocated_processors": 16}},
+    }
+    gib = 2**30
+    stats = {
+        "n1": {
+            "jvm": {"mem": {"heap_max_in_bytes": 16 * gib}},
+            "os": {"cgroup": {"memory": {"limit_in_bytes": str(48 * gib)}}},
+        },
+        "n2": {
+            "jvm": {"mem": {"heap_max_in_bytes": 16 * gib}},
+            "os": {"cgroup": {"memory": {"limit_in_bytes": "max"}}},
+        },
+    }
+    es = SimpleNamespace(
+        nodes=SimpleNamespace(
+            info=lambda **kw: {"nodes": info}, stats=lambda **kw: {"nodes": stats}
+        )
+    )
+    assert connect.cluster(es) == {
+        "node_count": 2,
+        "nodes": {
+            "hons-es-data-0": {
+                "processors": 16,
+                "heap_max_mb": 16384,
+                "memory_limit_mb": 49152,
+            },
+            "hons-es-data-1": {
+                "processors": 16,
+                "heap_max_mb": 16384,
+                "memory_limit_mb": None,
+            },
+        },
+    }

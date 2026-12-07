@@ -64,7 +64,41 @@ def environment(es) -> dict:
         "elasticsearch_client": version("elasticsearch"),
         "elasticsearch_server": info["number"],
         "elasticsearch_build": info.get("build_hash"),
+        "cluster": cluster(es),
     }
+
+
+def cluster(es) -> dict:
+    """The cluster's shape as Elasticsearch reports it: node count and, per node, the
+    processors, the heap and the container memory limit (None when unlimited)"""
+    info = es.nodes.info(
+        metric="os", filter_path="nodes.*.name,nodes.*.os.allocated_processors"
+    )["nodes"]
+    stats = es.nodes.stats(
+        metric="jvm,os",
+        filter_path="nodes.*.jvm.mem.heap_max_in_bytes,"
+        "nodes.*.os.cgroup.memory.limit_in_bytes",
+    )["nodes"]
+    nodes = {}
+    for nid, n in sorted(info.items(), key=lambda kv: kv[1]["name"]):
+        s = stats.get(nid, {})
+        heap = s.get("jvm", {}).get("mem", {}).get("heap_max_in_bytes")
+        limit = (
+            s.get("os", {}).get("cgroup", {}).get("memory", {}).get("limit_in_bytes")
+        )
+        nodes[n["name"]] = {
+            "processors": n.get("os", {}).get("allocated_processors"),
+            "heap_max_mb": None if heap is None else round(heap / 2**20),
+            "memory_limit_mb": _limit_mb(limit),
+        }
+    return {"node_count": len(nodes), "nodes": nodes}
+
+
+def _limit_mb(limit) -> int | None:
+    """cgroups report no limit as "max" or as a huge number"""
+    if limit is None or not str(limit).isdigit() or int(limit) >= 2**60:
+        return None
+    return round(int(limit) / 2**20)
 
 
 def save_result(name: str, es, data: dict) -> Path:
