@@ -1,4 +1,6 @@
 # The experiment Elasticsearch cluster, managed by the ECK operator.
+# A template: apply-elasticsearch.sh fills in the node count, memory limit and heap
+# (through render-elasticsearch.py) and applies it.
 apiVersion: elasticsearch.k8s.elastic.co/v1
 kind: Elasticsearch
 metadata:
@@ -9,7 +11,7 @@ spec:
     - secretName: hons-s3-credentials
   nodeSets:
     - name: data
-      count: 4
+      count: ${nodes}
       config:
         s3.client.default.endpoint: https://object-arbutus.alliancecan.ca
         s3.client.default.path_style_access: true
@@ -32,12 +34,17 @@ spec:
                   topologyKey: kubernetes.io/hostname
           containers:
             - name: elasticsearch
+              env:
+                # A fixed heap, so a memory cap changes only the page cache
+                - name: ES_JAVA_OPTS
+                  value: "-Xms${heap} -Xmx${heap}"
               resources:
                 requests:
-                  memory: 2Gi
+                  memory: ${memory}
                   cpu: 500m
+                # Also caps the page cache (cgroup v2), not only the heap
                 limits:
-                  memory: 2Gi
+                  memory: ${memory}
       volumeClaimTemplates:
         - metadata:
             name: elasticsearch-data

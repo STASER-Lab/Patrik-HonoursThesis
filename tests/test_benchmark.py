@@ -556,9 +556,11 @@ def test_tooling_summary():
 class FakeMonitorES:
     def __init__(self, fail_first=False):
         self.calls, self.fail_first = 0, fail_first
-        self.nodes = SimpleNamespace(stats=self._stats)
+        self.nodes = SimpleNamespace(stats=self._stats, info=lambda **kw: {"nodes": {}})
 
     def _stats(self, metric, filter_path):
+        if metric == "jvm,os":  # connect.cluster, for the environment
+            return {"nodes": {}}
         self.calls += 1
         if self.fail_first and self.calls == 1:
             raise ConnectionError("node restarting")
