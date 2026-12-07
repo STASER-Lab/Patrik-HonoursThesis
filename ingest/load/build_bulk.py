@@ -8,7 +8,7 @@ import json
 import shutil
 import sys
 from collections import defaultdict
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from pathlib import Path
 
 from .mappings import LAYOUTS, S2_COPIED, S2_LINK_COPIED
@@ -50,12 +50,15 @@ def copy_link_parents(link: dict, pr: dict, issue: dict | None) -> dict:
     )
 
 
-def spill(records_dir: Path, work: Path, buckets: int) -> list[Path]:
-    """Split the linked entities into `buckets` gzip directories by repo_id."""
+def spill(
+    records_dir: Path, work: Path, buckets: int, entities: Iterable[str] = LINKED
+) -> list[Path]:
+    """Split entities (default: the linked ones) into `buckets` gzip directories by
+    repo_id."""
     dirs = [work / str(i) for i in range(buckets)]
     for d in dirs:
         d.mkdir(parents=True)
-    for entity in LINKED:
+    for entity in entities:
         out = [
             gzip.open(d / f"{entity}.ndjson.gz", "wt", compresslevel=1) for d in dirs
         ]
