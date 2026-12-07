@@ -5,13 +5,22 @@ folded in with the same code as the batch build. The documents the event could
 change are built before and after with the batch build's functions, and only those
 that differ are written: one line per event, with the bulk operations every layout
 needs for it. Replay then times only sending them.
+
+To bound memory, events are spilled to `--buckets` files by repository and each
+bucket is derived with only its own 2024 records. Every record except a person
+belongs to one repository, so this is exact. People span repositories, so person
+documents are derived in a separate pass over all events in time order, while the
+buckets' writes are merged back into that order.
 """
 
 from __future__ import annotations
 
 import argparse
+import gzip
+import heapq
 import json
 import re
+import shutil
 import sys
 from collections import Counter, defaultdict
 from collections.abc import Iterable, Iterator
@@ -19,6 +28,7 @@ from pathlib import Path
 
 from ingest.load.build_bulk import (
     ID_FIELD,
+    LINKED,
     NESTED_LIMIT,
     copy_link_parents,
     copy_parent,
@@ -26,6 +36,7 @@ from ingest.load.build_bulk import (
     read_records,
     s3_issue,
     s3_pr,
+    spill,
 )
 from ingest.load.mappings import LAYOUTS, entity_mappings, index_name
 from ingest.transform.build_records import accepted
@@ -163,9 +174,35 @@ def _s3_target(entity: str, k, v: View) -> tuple[str, object]:
     return "pull_request", r["pr_key"]  # review or link
 
 
+def _persons(ev: dict) -> list[int]:
+    """The people an event touches, once each, in a fixed order"""
+    return list(
+        dict.fromkeys(u for p in _USERS if (u := get(ev, f"{p}.id")) is not None)
+    )
+
+
+def _op(layout: str, tier: str, entity: str, k, new: dict | None, prev: dict | None):
+    """The bulk operation that turns `prev` into `new`, or None if there is none.
+    Returns (operation, Lucene docs, source bytes, 1 if over the nested limit)."""
+    meta = {"_index": index_name(layout, tier, entity), "_id": str(k)}
+    if new is None:
+        return ([{"delete": meta}], 1, 0, 0) if prev is not None else None
+    if new == prev:
+        return None
+    src = json.dumps(new, ensure_ascii=False)
+    n = nested_count(new) if layout == "s3" else 0
+    return [{"index": meta}, src], 1 + n, len(src.encode()), int(n > NESTED_LIMIT)
+
+
 class Deriver:
-    def __init__(self, state: State, layouts: Iterable[str], tier: str):
+    """Writes per event. With persons=False, person documents are left out, for a
+    pass over one repository bucket (People derives them)."""
+
+    def __init__(
+        self, state: State, layouts: Iterable[str], tier: str, persons: bool = True
+    ):
         self.s, self.layouts, self.tier = state, tuple(layouts), tier
+        self.persons = persons
 
     def _parent_and_child(self, ev: dict, rid: int):
         t, pl = ev["type"], ev["payload"]
@@ -193,10 +230,8 @@ class Deriver:
         s, recs = self.s, self.s.folder.records
         rid = ev["repo"]["id"]
         parent, child = self._parent_and_child(ev, rid)
-        persons = list(
-            dict.fromkeys(u for p in _USERS if (u := get(ev, f"{p}.id")) is not None)
-        )
-        touched = [("repository", rid), *(("person", p) for p in persons), parent]
+        people = [("person", p) for p in _persons(ev)]
+        touched = [("repository", rid), *people, parent]
         if child:
             touched.append(child)
         old = {
@@ -238,7 +273,8 @@ class Deriver:
         if new_parent:
             changed_links += self._retarget(pkey, old)
 
-        base = list(touched) + [("link", lk) for lk in changed_links]
+        base = [t for t in touched if self.persons or t[0] != "person"]
+        base += [("link", lk) for lk in changed_links]
         plan = {}
         for layout in self.layouts:
             cands = list(base)
@@ -309,31 +345,75 @@ class Deriver:
         after = View(self.s, old, old_lists, False)
         out = {}
         for layout, cands in plan.items():
-            ops, docs, nbytes, over = [], 0, 0, 0
+            w = {"ops": [], "docs": 0, "bytes": 0, "over": 0}
             for entity, k in cands:
                 new = document(layout, entity, k, after)
                 prev = document(layout, entity, k, before)
-                meta = {"_index": index_name(layout, self.tier, entity), "_id": str(k)}
-                if new is None:
-                    if prev is not None:
-                        ops.append([{"delete": meta}])
-                        docs += 1
-                    continue
-                if new == prev:
-                    continue
-                src = json.dumps(new, ensure_ascii=False)
-                ops.append([{"index": meta}, src])
-                nbytes += len(src.encode())
-                n = nested_count(new) if layout == "s3" else 0
-                docs += 1 + n
-                over += n > NESTED_LIMIT
-            out[layout] = {"ops": ops, "docs": docs, "bytes": nbytes, "over": over}
+                _add(w, _op(layout, self.tier, entity, k, new, prev))
+            out[layout] = w
         return out
+
+
+def _add(w: dict, op, at: int | None = None) -> None:
+    """Add one operation from `_op` to an event's writes, at the end or at `at`"""
+    if op is None:
+        return
+    action, docs, nbytes, over = op
+    if at is None:
+        w["ops"].append(action)
+    else:
+        w["ops"].insert(at, action)
+    w["docs"] += docs
+    w["bytes"] += nbytes
+    w["over"] += over
+
+
+class People(Folder):
+    """Person records only: folds every event, but keeps nothing else"""
+
+    def __init__(self, persons: Iterable[dict]):
+        super().__init__()
+        self.records["person"] = {r["person_id"]: r for r in persons}
+
+    def _upsert(self, entity: str, k, version, fields: dict) -> dict:
+        if entity == "person":
+            return super()._upsert(entity, k, version, fields)
+        rec = self.records[entity].setdefault(k, {})
+        rec.update(fields)
+        return rec
+
+    def ops(self, ev: dict, layouts: Iterable[str], tier: str) -> dict[str, list]:
+        """Fold one event. Per layout, the person operations it needs, in order."""
+        recs = self.records["person"]
+        persons = _persons(ev)
+        old = {p: dict(r) if (r := recs.get(p)) is not None else None for p in persons}
+        self.add(ev)
+        for e in ENTITIES:
+            if e != "person":
+                self.records[e].clear()
+        return {
+            s: [
+                op
+                for p in persons
+                if (op := _op(s, tier, "person", p, recs[p], old[p]))
+            ]
+            for s in layouts
+        }
 
 
 def final_counts(state: State, layout: str, tier: str) -> dict[str, int]:
     entities = entity_mappings(layout)
     return {index_name(layout, tier, e): len(state.folder.records[e]) for e in entities}
+
+
+def _read_gz(path: Path) -> Iterator:
+    with gzip.open(path, "rt") as f:
+        yield from map(json.loads, f)
+
+
+def _merged(paths: list[Path]) -> Iterator:
+    """[position, item] lines from several files, back in position order"""
+    return heapq.merge(*(_read_gz(p) for p in paths), key=lambda line: line[0])
 
 
 def run(
@@ -343,34 +423,127 @@ def run(
     tier: str,
     layouts: Iterable[str] = LAYOUTS,
     keep: set[int] | None = None,
+    buckets: int = 1,
 ) -> dict:
-    state = State({e: read_records(records_dir, e) for e in ENTITIES})
-    deriver = Deriver(state, layouts, tier)
-    # Only repositories in the 2024 index can be replayed.
-    known = set(state.folder.records["repository"])
-    keep = known if keep is None else keep & known
+    """Derive every layout's writes into `out`, using `buckets` repository buckets,
+    and return the summary. Temporary files go to `out`/buckets."""
+    if buckets < 1:
+        raise ValueError("buckets must be at least 1")
+    layouts = tuple(layouts)
+    work = out / "buckets"
+    shutil.rmtree(work, ignore_errors=True)
+    work.mkdir(parents=True)
+    try:
+        # Only repositories in the 2024 index can be replayed.
+        known = {r["repo_id"] for r in read_records(records_dir, "repository")}
+        keep = known if keep is None else keep & known
+        counts = spill_events(files, keep, work, buckets)
+        record_dirs = spill(
+            records_dir, work / "records", buckets, ("repository", *LINKED)
+        )
+        expected = {s: Counter() for s in layouts}
+        for i, rdir in enumerate(record_dirs):
+            for s, c in derive_bucket(work, i, rdir, tier, layouts).items():
+                expected[s].update(c)
+            shutil.rmtree(rdir)
+        return merge(
+            work, buckets, records_dir, out, tier, layouts, counts, expected, len(files)
+        )
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def spill_events(files, keep, work: Path, buckets: int) -> Counter:
+    """Step 1: write accepted events to one file per repository bucket, each with
+    its position in time order. Returns the event counts."""
     counts: Counter = Counter()
-    totals = {s: Counter() for s in deriver.layouts}
-    by_type = {s: defaultdict(Counter) for s in deriver.layouts}
+    spilled = [
+        gzip.open(work / f"events-{i}.ndjson.gz", "wt", compresslevel=1)
+        for i in range(buckets)
+    ]
+    try:
+        for pos, ev in enumerate(events_in_order(files, keep, counts)):
+            counts["events"] += 1
+            spilled[ev["repo"]["id"] % buckets].write(json.dumps([pos, ev]) + "\n")
+    finally:
+        for f in spilled:
+            f.close()
+    return counts
+
+
+def derive_bucket(
+    work: Path, i: int, records: Path, tier: str, layouts: tuple[str, ...]
+) -> dict[str, dict[str, int]]:
+    """Step 2: derive bucket i's writes from its own records, without person
+    documents. Returns per layout the bucket's final document counts."""
+    state = State(
+        {e: _read_gz(records / f"{e}.ndjson.gz") for e in ENTITIES if e != "person"}
+    )
+    deriver = Deriver(state, layouts, tier, persons=False)
+    outs = {
+        s: gzip.open(work / f"{s}-{i}.ndjson.gz", "wt", compresslevel=1)
+        for s in layouts
+    }
+    try:
+        for pos, ev in _read_gz(work / f"events-{i}.ndjson.gz"):
+            for s, w in deriver.writes(ev).items():
+                line = {"event": ev["id"], "type": ev["type"], **w}
+                outs[s].write(json.dumps([pos, line], ensure_ascii=False) + "\n")
+    finally:
+        for f in outs.values():
+            f.close()
+    return {s: final_counts(state, s, tier) for s in layouts}
+
+
+def merge(
+    work: Path,
+    buckets: int,
+    records_dir: Path,
+    out: Path,
+    tier: str,
+    layouts: tuple[str, ...],
+    counts: Counter,
+    expected: dict[str, Counter],
+    n_files: int,
+) -> dict:
+    """Step 3: merge the buckets' writes back into time order, adding person
+    documents from a pass over all events, and write the summaries."""
+    people = People(read_records(records_dir, "person"))
+    totals = {s: Counter() for s in layouts}
+    by_type = {s: defaultdict(Counter) for s in layouts}
+    files = [work / f"events-{i}.ndjson.gz" for i in range(buckets)]
+    streams = {
+        s: _merged([work / f"{s}-{i}.ndjson.gz" for i in range(buckets)])
+        for s in layouts
+    }
     files_out = {}
-    for s in deriver.layouts:
+    for s in layouts:
         (out / s).mkdir(parents=True, exist_ok=True)
         files_out[s] = open(out / s / "writes.ndjson", "w")
     try:
-        for ev in events_in_order(files, keep, counts):
-            counts["events"] += 1
-            for s, w in deriver.writes(ev).items():
-                line = {"event": ev["id"], "type": ev["type"], **w}
+        for pos, ev in _merged(files):
+            person_ops = people.ops(ev, layouts, tier)
+            for s in layouts:
+                got, line = next(streams[s])
+                if got != pos:
+                    raise RuntimeError(f"{s}: expected event {pos}, got {got}")
+                # Persons follow the repository, as in an unbucketed derive
+                ops = line["ops"]
+                at = int(
+                    bool(ops) and _index_of(ops[0]) == index_name(s, tier, "repository")
+                )
+                for j, op in enumerate(person_ops[s]):
+                    _add(line, op, at + j)
                 files_out[s].write(json.dumps(line, ensure_ascii=False) + "\n")
-                n_ops = len(w["ops"])
+                n_ops = len(ops)
                 for c in (totals[s], by_type[s][ev["type"]]):
                     c["events"] += 1
                     c["ops"] += n_ops
-                    c["docs"] += w["docs"]
-                    c["bytes"] += w["bytes"]
-                totals[s]["deletes"] += sum("delete" in o[0] for o in w["ops"])
+                    c["docs"] += line["docs"]
+                    c["bytes"] += line["bytes"]
+                totals[s]["deletes"] += sum("delete" in o[0] for o in ops)
                 totals[s]["zero_write_events"] += n_ops == 0
-                totals[s]["docs_over_nested_limit"] += w["over"]
+                totals[s]["docs_over_nested_limit"] += line["over"]
     finally:
         for f in files_out.values():
             f.close()
@@ -384,17 +557,27 @@ def run(
             "bytes_per_event": round(c["bytes"] / e, 1),
         }
 
-    summary = {"tier": tier, "files": len(files), "events": dict(counts)}
-    for s in deriver.layouts:
+    n_people = len(people.records["person"])
+    summary = {"tier": tier, "files": n_files, "events": dict(counts)}
+    for s in layouts:
         layout_summary = {
             "layout": s,
             **per_event(totals[s]),
             "by_type": {t: per_event(c) for t, c in sorted(by_type[s].items())},
-            "expected_counts": final_counts(state, s, tier),
+            "expected_counts": {
+                index_name(s, tier, e): n_people
+                if e == "person"
+                else expected[s][index_name(s, tier, e)]
+                for e in entity_mappings(s)
+            },
         }
         (out / s / "summary.json").write_text(json.dumps(layout_summary, indent=2))
         summary[s] = layout_summary
     return summary
+
+
+def _index_of(op: list) -> str:
+    return next(iter(op[0].values()))["_index"]
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -405,7 +588,15 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--tier", default="dev")
     p.add_argument("--layout", choices=LAYOUTS + ("all",), default="all")
     p.add_argument("--repos", type=Path, help="the tier's repository id file")
+    p.add_argument(
+        "--buckets",
+        type=int,
+        default=1,
+        help="derive N repository buckets one at a time to bound memory",
+    )
     args = p.parse_args(argv)
+    if args.buckets < 1:
+        p.error("--buckets must be at least 1")
 
     files = list(args.folder.glob("*.json.gz"))
     if not files:
@@ -413,7 +604,7 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     keep = {int(x) for x in args.repos.read_text().split()} if args.repos else None
     layouts = LAYOUTS if args.layout == "all" else (args.layout,)
-    summary = run(files, args.records, args.out, args.tier, layouts, keep)
+    summary = run(files, args.records, args.out, args.tier, layouts, keep, args.buckets)
     text = json.dumps(summary, indent=2)
     (args.out / "summary.json").write_text(text)
     print(text)

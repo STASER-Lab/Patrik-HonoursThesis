@@ -258,6 +258,68 @@ def test_replayed_writes_reproduce_the_combined_batch_build(replayed, layout):
     assert r["ok"], r
 
 
+def _derive(tmp_path, y24, window, buckets):
+    """Derive the window over 2024 records; returns each layout's writes and the
+    summary"""
+    raw24, raw25 = tmp_path / "raw24", tmp_path / "raw25"
+    for d in (raw24, raw25):
+        d.mkdir(parents=True, exist_ok=True)
+    _write_hour(raw24 / "2024-01-10-10.json.gz", y24)
+    _write_hour(raw25 / "2025-01-10-10.json.gz", window)
+    build_records(sorted(raw24.glob("*.gz")), None, tmp_path / "rec24")
+    out = tmp_path / f"replay-{buckets}"
+    summary = derive_run(
+        list(raw25.glob("*.gz")), tmp_path / "rec24", out, "t", buckets=buckets
+    )
+    writes = {s: (out / s / "writes.ndjson").read_text() for s in LAYOUTS}
+    return writes, summary
+
+
+def in_repo(event, rid):
+    return {**event, "repo": {"id": rid, "name": f"org/r{rid}"}}
+
+
+BOB2 = {**BOB, "login": "bob-renamed"}
+
+
+def two_repos():
+    """2024: Alice opens a PR in repo 10 and in repo 11, and Bob comments on both.
+    Window: Bob renames, then comments in both repositories, which 2 buckets derive
+    separately."""
+    y24 = [in_repo(pr_event(1, at=LATE_2024), r) for r in (10, 11)]
+    y24 += [in_repo(comment_on_pr(2 + r, cid=r), r) for r in (10, 11)]
+    window = [
+        in_repo(comment_on_pr(20, user=BOB2, at="2025-01-10T10:05:00Z", cid=90), 11),
+        in_repo(comment_on_pr(21, user=BOB2, at="2025-01-10T10:06:00Z", cid=91), 10),
+        in_repo(comment_on_pr(22, user=BOB2, at="2025-01-10T10:07:00Z", cid=92), 11),
+        in_repo(comment_on_pr(23, user=BOB2, at="2025-01-10T10:08:00Z", cid=93), 10),
+    ]
+    return y24, window
+
+
+@pytest.mark.parametrize("buckets", [2, 3])
+def test_buckets_give_the_same_writes_and_summary(tmp_path, buckets):
+    y24, window = two_repos()
+    window += [in_repo(issue_event(30 + i, 7, at=T25), 10 + i % 2) for i in range(3)]
+    one = _derive(tmp_path / "a", y24, window, 1)
+    many = _derive(tmp_path / "b", y24, window, buckets)
+    assert many == one
+
+
+def test_person_renamed_across_buckets_is_written_once(tmp_path):
+    y24, window = two_repos()
+    writes, _ = _derive(tmp_path, y24, window, 2)
+    for s in LAYOUTS:
+        persons = [
+            o
+            for line in writes[s].splitlines()
+            for o in json.loads(line)["ops"]
+            if o[0]["index"]["_index"].endswith("-person")
+        ]
+        assert len(persons) == 1
+        assert json.loads(persons[0][1])["login"] == "bob-renamed"
+
+
 def test_summary_counts_every_event_and_expected_docs(replayed):
     _, summary = replayed
     assert summary["events"]["events"] == 7
