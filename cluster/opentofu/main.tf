@@ -19,6 +19,11 @@ data "openstack_compute_flavor_v2" "tooling" {
   name = var.tooling_flavor
 }
 
+# Created in cluster/storage, so destroying this cluster never deletes it.
+data "openstack_blockstorage_volume_v3" "tooling" {
+  name = var.tooling_volume_name
+}
+
 # --- Access -------------------------------------------------------------------
 
 resource "openstack_compute_keypair_v2" "admin" {
@@ -107,11 +112,17 @@ resource "openstack_compute_instance_v2" "tooling" {
   image_id  = data.openstack_images_image_v2.ubuntu.id
   flavor_id = data.openstack_compute_flavor_v2.tooling.id
   key_pair  = openstack_compute_keypair_v2.admin.name
-  user_data = file("${path.module}/cloud-init.yaml")
+  user_data = file("${path.module}/cloud-init-tooling.yaml")
 
   network {
     port = openstack_networking_port_v2.tooling.id
   }
+}
+
+# setup-tooling.sh mounts it at /data.
+resource "openstack_compute_volume_attach_v2" "tooling" {
+  instance_id = openstack_compute_instance_v2.tooling.id
+  volume_id   = data.openstack_blockstorage_volume_v3.tooling.id
 }
 
 resource "openstack_networking_floatingip_v2" "tooling" {

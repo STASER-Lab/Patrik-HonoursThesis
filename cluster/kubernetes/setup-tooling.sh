@@ -7,12 +7,46 @@ SSH_OPTS=(-o StrictHostKeyChecking=accept-new -o ConnectTimeout=10)
 
 cd "$(dirname "$0")"
 TOOLING_PUBLIC=$(tofu -chdir=../opentofu output -raw tooling_public_ip)
+VOLUME_ID=$(tofu -chdir=../opentofu output -raw tooling_volume_id)
 
-ssh "${SSH_OPTS[@]}" "ubuntu@$TOOLING_PUBLIC" bash -s -- "$REPO_URL" <<'REMOTE'
+ssh "${SSH_OPTS[@]}" "ubuntu@$TOOLING_PUBLIC" bash -s -- "$REPO_URL" "$VOLUME_ID" <<'REMOTE'
 set -euo pipefail
 REPO_URL=$1
+VOLUME_ID=$2
 REPO=/data/Patrik-HonoursThesis
 k() { sudo k3s kubectl "$@"; }
+
+echo "==> Persistent volume at /data"
+# Finding description: found by its OpenStack ID, never by a name like /dev/vdb, which could be the
+# scratch disk. The disk's serial number holds the first 20 characters of the ID.
+DEVICE=""
+for _ in $(seq 1 30); do
+  DEVICE=$(find /dev/disk/by-id -name "*${VOLUME_ID:0:20}*" ! -name '*-part*' -print -quit 2>/dev/null) || true
+  [ -n "$DEVICE" ] && break
+  sleep 2
+done
+[ -n "$DEVICE" ] || { echo "Volume $VOLUME_ID is not attached" >&2; exit 1; }
+DEVICE=$(readlink -f "$DEVICE")
+
+if ! mountpoint -q /data; then
+  # Only a blank disk is formatted. If wipefs fails, the script stops here.
+  SIGNATURES=$(sudo wipefs --no-act "$DEVICE")
+  if [ -z "$SIGNATURES" ]; then
+    echo "Blank volume: formatting $DEVICE"
+    sudo mkfs.ext4 -q -m 0 -L tooling-data "$DEVICE" </dev/null
+  fi
+  UUID=$(sudo blkid -p -s UUID -o value "$DEVICE")
+  grep -q "^UUID=$UUID " /etc/fstab ||
+    echo "UUID=$UUID /data ext4 defaults,noatime,nofail 0 2" | sudo tee -a /etc/fstab >/dev/null
+  sudo mkdir -p /data
+  sudo systemctl daemon-reload
+  sudo mount /data
+fi
+MOUNTED=$(findmnt -n -o SOURCE --mountpoint /data)
+[ "$MOUNTED" = "$DEVICE" ] || { echo "/data is $MOUNTED, not the volume $DEVICE" >&2; exit 1; }
+sudo resize2fs "$DEVICE" # does nothing unless the volume has grown
+sudo chown ubuntu:ubuntu /data
+df -h /data
 
 echo "==> Python 3.14"
 if ! command -v python3.14 >/dev/null; then

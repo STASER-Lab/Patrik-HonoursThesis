@@ -45,13 +45,19 @@ variable "data_node_count" {
 }
 
 variable "data_flavor" {
-  description = "VM size for the data VMs."
+  description = "VM size for the data VMs. For a cheap development cluster: cb1-3.5gb-35."
   type        = string
-  default     = "cb1-3.5gb-35"
+  default     = "cb16-60gb-560"
 }
 
 variable "tooling_flavor" {
-  description = "VM size for the tooling VM."
+  description = "VM size for the tooling VM. For a cheap development cluster: cb1-3.5gb-35."
   type        = string
-  default     = "cb1-3.5gb-35"
+  default     = "cb16-60gb-560"
+}
+
+variable "tooling_volume_name" {
+  description = "Name of the p tooling volume created in cluster/storage."
+  type        = string
+  default     = "hons-tooling-data"
 }

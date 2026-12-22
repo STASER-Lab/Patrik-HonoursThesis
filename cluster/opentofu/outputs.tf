@@ -8,6 +8,10 @@ output "tooling_private_ip" {
   value = openstack_networking_port_v2.tooling.all_fixed_ips[0]
 }
 
+output "tooling_volume_id" {
+  value = openstack_compute_volume_attach_v2.tooling.volume_id
+}
+
 output "data_private_ips" {
   value = { for i, p in openstack_networking_port_v2.data : "${var.name_prefix}-data-${i + 1}" => p.all_fixed_ips[0] }
 }
