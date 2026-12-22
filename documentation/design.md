@@ -23,7 +23,7 @@ This research uses GH Archive data from 2024 and the start of 2025 because on Oc
 
 ## Ingest
 
-With the dataset profiled, the ingest component was built as an ETL (extract, transform and load) process. It follows a [medallion architecture](https://www.databricks.com/glossary/medallion-architecture), where data moves through three layers of increasing quality, as labelled on the ingest stages in the architecture diagram: bronze (the raw hourly files in `data/raw/`), silver (the cleaned records in `data/records/`) and gold (the per-layout bulk files in `data/bulk/`). Every layer is written to disk, so each stage can be re-run or inspected on its own.
+With the dataset profiled, the ingest component was built as an ETL (extract, transform and load) process. It follows a [medallion architecture](https://www.databricks.com/glossary/medallion-architecture), where data moves through three layers of increasing quality, as labelled on the ingest stages in the architecture diagram: bronze (the raw hourly files in `data/raw/`), silver (the cleaned records in `data/<tier>/records/`) and gold (the per-layout bulk files in `data/<tier>/bulk/`). Every layer is written to disk, so each stage can be re-run or inspected on its own. The raw files are shared, and every tier has its own folder for the rest, which each command finds from `--tier`. This way, one tier's data cannot be measured under another tier's name.
 
 ### Select
 
@@ -56,7 +56,7 @@ Because this research is focused on storage layouts, not every available field i
 
 Large tiers raise a memory problem, because folding needs all of a repository's events at once. To bound peak memory, accepted events are first written to disk in buckets by repository (`--buckets`), and each bucket is folded on its own. Only people span repositories, so the result is identical to folding everything at once.
 
-The output is one NDJSON (newline-delimited JSON) file per entity in `data/records/`, such as `pull_request.ndjson`, plus a `summary.json` that reports what was kept, what was rejected and why.
+The output is one NDJSON (newline-delimited JSON) file per entity in `data/<tier>/records/`, such as `pull_request.ndjson`, plus a `summary.json` that reports what was kept, what was rejected and why.
 
 ### Load
 
@@ -71,7 +71,7 @@ Before indexing can happen, the records are turned into bulk files: the format E
 
 <img alt="The four layouts" src="assets/images/layouts.png" width="900">
 
-The bulk files and a `summary.json` are saved in `data/bulk/<layout>/`. For S3, the summary also counts documents with more nested objects than Elasticsearch's default limit (10,000). Elasticsearch rejects those documents at load, so the count shows where nesting stops scaling.
+The bulk files and a `summary.json` are saved in `data/<tier>/bulk/<layout>/`. For S3, the summary also counts documents with more nested objects than Elasticsearch's default limit (10,000). Elasticsearch rejects those documents at load, so the count shows where nesting stops scaling.
 
 `mappings.py` completes the picture of how the four layouts are indexed. It is critical to the research project, as it defines the schema (mapping) of every index in every layout, down to each field's type. A field has the same type in every layout, so layouts are compared like for like. The mappings are also strict: a field without a mapping fails the load instead of being added silently.
 

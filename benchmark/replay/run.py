@@ -16,6 +16,7 @@ from pathlib import Path
 
 from ingest.load.connect import client, save_result
 from ingest.load.mappings import LAYOUTS
+from ingest.paths import tier_dir
 
 from .reset import BASE
 
@@ -68,8 +69,8 @@ def replay(es, path: Path, indexes: list[str], batch_events: int) -> dict:
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("--layout", choices=LAYOUTS, required=True)
-    p.add_argument("--tier", default="dev")
-    p.add_argument("--writes", type=Path, default=Path("data/replay"))
+    p.add_argument("--tier", required=True)
+    p.add_argument("--writes", type=Path, help="default: data/<tier>/replay")
     p.add_argument("--batch-events", type=int, default=200)
     p.add_argument("--repetition", type=int, default=0)
     p.add_argument("--env-file", type=Path)
@@ -77,11 +78,12 @@ def main(argv: list[str] | None = None) -> int:
     if args.batch_events < 1:
         p.error("--batch-events must be at least 1")
 
-    derived = json.loads((args.writes / args.layout / "summary.json").read_text())
+    writes = args.writes or tier_dir(args.tier, "replay")
+    derived = json.loads((writes / args.layout / "summary.json").read_text())
     expected = derived["expected_counts"]
     indexes = sorted(expected)
     if not all(i.startswith(f"{args.layout}-{args.tier}-") for i in indexes):
-        sys.exit(f"Writes in {args.writes} are not for {args.layout} {args.tier}")
+        sys.exit(f"Writes in {writes} are not for {args.layout} {args.tier}")
 
     es = client(args.env_file)
     for i in indexes:
@@ -89,9 +91,7 @@ def main(argv: list[str] | None = None) -> int:
         if now != base:
             sys.exit(f"{i} has {now} docs, {BASE}{i} has {base}: run reset.py first")
 
-    r = replay(
-        es, args.writes / args.layout / "writes.ndjson", indexes, args.batch_events
-    )
+    r = replay(es, writes / args.layout / "writes.ndjson", indexes, args.batch_events)
     es.indices.put_settings(
         index=",".join(indexes), settings={"index": {"refresh_interval": None}}
     )

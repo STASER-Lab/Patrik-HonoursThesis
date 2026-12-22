@@ -48,14 +48,13 @@ def informative(answer: dict) -> bool:
 
 
 def _run(layout, es, tier, repo_id):
-    ttfr, n1 = getattr(q2, layout)(es, tier, repo_id)
-    prs, n2 = q2._pr_list(es, layout, tier, repo_id)
-    times, n3 = (
+    ttfr, prs, n1 = q2.with_prs(layout, es, tier, repo_id)
+    times, n2 = (
         contributors.nested(es, tier, repo_id)
         if layout == "s3"
         else contributors.flat_indexes(es, layout, tier, repo_id)
     )
-    return _group(_labels(prs, times), ttfr), n1 + n2 + n3
+    return _group(_labels(prs, times), ttfr), n1 + n2
 
 
 def s1(es, tier, repo_id):

@@ -58,7 +58,7 @@ def reset(es, indexes: list[str], replicas: int = 0) -> None:
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("--layout", choices=LAYOUTS, required=True)
-    p.add_argument("--tier", default="dev")
+    p.add_argument("--tier", required=True)
     p.add_argument("--prepare", action="store_true", help="make the base- copies")
     p.add_argument("--replicas", type=int, default=0, help="not used by --prepare")
     p.add_argument("--env-file", type=Path)

@@ -67,7 +67,7 @@ def common_mix(
 
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--tier", default="dev")
+    p.add_argument("--tier", required=True)
     p.add_argument("--repetition", type=int, default=0)
     p.add_argument(
         "--layouts",

@@ -327,11 +327,10 @@ def test_work_folder_is_used_and_its_other_files_are_kept(tmp_path, monkeypatch)
         lambda **kw: used.append(kw["dir"]) or real(**kw),
     )
 
-    common = ["--buckets", "2", "--work", str(work)]
+    common = ["--tier", "t", "--buckets", "2", "--work", str(work)]
     records_cli.main([str(raw24), "--out", str(rec), *common])
-    build_bulk.main(
-        [str(rec), "--out", str(tmp_path / "bulk"), "--layout", "s3", *common]
-    )
+    bulk = str(tmp_path / "bulk")
+    build_bulk.main(["--records", str(rec), "--out", bulk, "--layout", "s3", *common])
     derive.main(
         [str(raw25), "--records", str(rec), "--out", str(tmp_path / "rep"), *common]
     )
@@ -341,9 +340,11 @@ def test_work_folder_is_used_and_its_other_files_are_kept(tmp_path, monkeypatch)
 
 
 @pytest.mark.parametrize("cli", [records_cli, build_bulk, derive])
-def test_missing_work_folder_is_refused(tmp_path, cli):
+def test_missing_work_folder_is_refused(tmp_path, cli, capsys):
+    folder = [] if cli is build_bulk else [str(tmp_path)]
     with pytest.raises(SystemExit):
-        cli.main([str(tmp_path), "--work", str(tmp_path / "missing")])
+        cli.main([*folder, "--tier", "t", "--work", str(tmp_path / "missing")])
+    assert "--work is not an existing folder" in capsys.readouterr().err
 
 
 def test_person_renamed_across_buckets_is_written_once(tmp_path):
