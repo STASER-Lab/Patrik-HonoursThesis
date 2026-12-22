@@ -413,17 +413,19 @@ def test_prepare_write_blocks_before_cloning_to_base():
     assert [n for n, _ in es.calls[:2]] == ["put_settings", "clone"]
     assert es.calls[0][1]["settings"] == {"index.blocks.write": True}
     assert es.calls[1][1]["target"] == "base-s1-t-issue"
+    assert es.calls[1][1]["index.number_of_replicas"] == 0
 
 
-def test_reset_clones_back_with_no_replicas_refresh_off_and_writes_allowed():
+def test_reset_clones_back_with_replicas_refresh_off_and_writes_allowed():
     es = FakeES({"s1-t-issue": 5, "base-s1-t-issue": 3})
-    reset.reset(es, ["s1-t-issue"])
+    reset.reset(es, ["s1-t-issue"], replicas=1)
     (_, deleted), (_, cloned) = es.calls[:2]
     assert deleted == {"index": "s1-t-issue"}
     assert cloned == {
         "index": "base-s1-t-issue",
         "target": "s1-t-issue",
-        "index.number_of_replicas": 0,
+        "index.number_of_replicas": 1,
+        "index.requests.cache.enable": False,
         "index.refresh_interval": "-1",
         "index.blocks.write": None,
     }

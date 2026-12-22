@@ -149,8 +149,9 @@ def index_definitions(
             if layout == "s4" and entity in LOOKUP_INDEXES
             else {"number_of_shards": shards}
         )
+        common = {"number_of_replicas": replicas, "requests.cache.enable": False}
         out[index_name(layout, tier, entity)] = {
-            "settings": {"index": mode | {"number_of_replicas": replicas}},
+            "settings": {"index": mode | common},
             "mappings": mapping,
         }
     return out

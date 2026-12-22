@@ -61,8 +61,8 @@ async def layout_query(es, params):
 
 class LayoutMix:
     """Throughput workload: each call picks a random query and repository from the
-    layout's mix. Rally gives every client its own copy (partition), seeded by the
-    repetition and the client number, so every layout gets the same sequence."""
+    mix all layouts share. Rally gives every client its own copy (partition), seeded
+    by the repetition and the client number, so every layout gets the same sequence."""
 
     def __init__(self, track, params, **kwargs):
         self._params = params

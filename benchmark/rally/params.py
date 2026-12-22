@@ -48,13 +48,21 @@ def combinations(
     ]
 
 
-def mixes(combos: list[dict]) -> dict[str, list[dict]]:
-    mix: dict[str, list[dict]] = {}
+def common_mix(
+    combos: list[dict], layouts: tuple[str, ...]
+) -> tuple[list[dict], list[tuple[str, int]]]:
+    """The (query, repository) pairs that every layout passed, and the pairs left out.
+    Throughput sends this one mix to every layout. Otherwise a layout that cannot
+    answer a hard query would skip it and look faster."""
+    passed: dict[tuple[str, int], set[str]] = {}
     for c in combos:
-        mix.setdefault(c["layout"], []).append(
-            {"query": c["query"], "repo_id": c["repo_id"]}
-        )
-    return mix
+        passed.setdefault((c["query"], c["repo_id"]), set()).add(c["layout"])
+    mix = [
+        {"query": q, "repo_id": r} for (q, r), s in passed.items() if s == set(layouts)
+    ]
+    if not mix:
+        raise SystemExit(f"No query and repository that all of {layouts} passed")
+    return mix, [pair for pair, s in passed.items() if s != set(layouts)]
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -84,6 +92,7 @@ def main(argv: list[str] | None = None) -> int:
     repos = json.loads(REPOSITORIES_FILE.read_text())[args.tier]["repos"]
     check, status = latest_check(args.tier, repos, layouts, args.results)
     combos = combinations(repos, status, layouts, args.repetition)
+    mix, left_out = common_mix(combos, layouts)
     limited = sorted(k for k, s in status.items() if s == "limit" and k[1] in layouts)
 
     out = args.out or Path(f"data/rally/params-{args.tier}-r{args.repetition}.json")
@@ -93,7 +102,7 @@ def main(argv: list[str] | None = None) -> int:
         "tier": args.tier,
         "combos": combos,
         "layouts": list(order),
-        "mix": mixes(combos),
+        "mix": mix,
         "seed": args.repetition,
         "warmup": args.warmup,
         "iterations": args.iterations,
@@ -105,7 +114,10 @@ def main(argv: list[str] | None = None) -> int:
     print(f"Verified by {check}")
     print(f"{len(combos)} combinations, layouts in order {order}")
     if limited:
-        print(f"Left out (ES|QL row limit): {limited}")
+        print(f"Not timed (ES|QL row limit): {limited}")
+    print(f"Throughput mix: {len(mix)} pairs that every layout passed")
+    if left_out:
+        print(f"Left out of the mix for every layout: {left_out}")
     print(f"Saved {out}")
     return 0
 

@@ -36,7 +36,7 @@ def test_reads_run_on_2024_and_every_replay_is_reset_before_and_after():
     for i, s in enumerate(steps):
         if "benchmark.replay.run" in s:
             layout = s.split("--layout ")[1].split()[0]
-            reset = f"benchmark.replay.reset --layout {layout} --tier t"
+            reset = f"benchmark.replay.reset --layout {layout} --tier t --replicas 0"
             assert steps[i - 1] == reset and steps[i + 1] == reset
 
 
@@ -47,6 +47,22 @@ def test_layouts_rotate_between_repetitions():
         if "benchmark.replay.run" in s
     ]
     assert order == ["s1", "s2", "s3", "s2", "s3", "s1"]
+
+
+def test_every_measurement_uses_the_campaigns_replica_count():
+    steps = _steps(loads=1, shards=4, replicas=1)
+    makes_indexes = [
+        s
+        for s in steps
+        if _module(s) in ("ingest.load.index_bulk", "benchmark.replay.reset")
+        and "--prepare" not in s
+    ]
+    assert all("--replicas 1" in s for s in makes_indexes)
+    # Without loads, only this reset gives repetition 0 the right replica count
+    before_rally = steps[: next(i for i, s in enumerate(steps) if "race.sh" in s)]
+    for layout in ("s1", "s2", "s3"):
+        reset = f"benchmark.replay.reset --layout {layout} --tier t --replicas 1"
+        assert reset in before_rally
 
 
 def test_loads_come_first_and_storage_last():

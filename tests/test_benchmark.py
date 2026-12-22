@@ -422,12 +422,33 @@ def test_rally_rejects_unknown_layouts():
         params.main(["--layouts", "s1,s9"])
 
 
-def test_rally_mix_holds_each_layouts_timed_combinations():
-    status = _status(_rows({"small": 1}))
-    status[("q1", "s4", 1)] = "limit"
-    mix = params.mixes(params.combinations({"small": 1}, status, LAYOUTS, repetition=0))
-    assert len(mix["s1"]) == 7
-    assert {"query": "q1", "repo_id": 1} not in mix["s4"]
+def test_rally_mix_holds_only_pairs_every_timed_layout_passed():
+    repos = {"small": 1, "largest": 2}
+    status = _status(_rows(repos))
+    status[("q1", "s4", 2)] = "limit"
+    combos = params.combinations(repos, status, LAYOUTS, repetition=1)
+    mix, left_out = params.common_mix(combos, LAYOUTS)
+    assert len(mix) == 7 * 2 - 1
+    assert {"query": "q1", "repo_id": 2} not in mix
+    assert left_out == [("q1", 2)]
+    # Without S4 in the comparison, its limit no longer matters
+    without_s4 = ("s1", "s2", "s3")
+    combos = params.combinations(repos, status, without_s4, repetition=0)
+    mix, left_out = params.common_mix(combos, without_s4)
+    assert len(mix) == 7 * 2 and not left_out
+
+
+def test_rally_refuses_an_empty_mix():
+    status = {k: "pass" for k in _status(_rows({"small": 1}))}
+    status |= {k: "limit" for k in status if k[1] == "s4"}
+    combos = params.combinations({"small": 1}, status, LAYOUTS, repetition=0)
+    with pytest.raises(SystemExit):
+        params.common_mix(combos, LAYOUTS)
+
+
+def test_rally_track_sends_every_layout_the_same_mix():
+    track = Path(__file__).parents[1] / "benchmark/rally/track/track.json"
+    assert '"mix": {{ mix | tojson }}' in track.read_text()
 
 
 def _layout_mix():
