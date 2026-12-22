@@ -1,14 +1,17 @@
 import gzip
 import json
+import tempfile
 from types import SimpleNamespace
 
 import pytest
 
-from benchmark.replay import reset, run
+from benchmark.replay import derive, reset, run
 from benchmark.replay.derive import Deriver, State, hour_order
 from benchmark.replay.derive import run as derive_run
 from benchmark.replay.verify import compare
+from ingest.load import build_bulk
 from ingest.load.mappings import LAYOUTS
+from ingest.transform import build_records as records_cli
 from ingest.transform.build_records import run as build_records
 from ingest.transform.fold import Folder
 from ingest.transform.links import add_links
@@ -304,6 +307,43 @@ def test_buckets_give_the_same_writes_and_summary(tmp_path, buckets):
     one = _derive(tmp_path / "a", y24, window, 1)
     many = _derive(tmp_path / "b", y24, window, buckets)
     assert many == one
+
+
+def test_work_folder_is_used_and_its_other_files_are_kept(tmp_path, monkeypatch):
+    y24, window = two_repos()
+    raw24, raw25, rec = tmp_path / "raw24", tmp_path / "raw25", tmp_path / "rec"
+    raw24.mkdir()
+    raw25.mkdir()
+    _write_hour(raw24 / "2024-01-10-10.json.gz", y24)
+    _write_hour(raw25 / "2025-01-10-10.json.gz", window)
+    work = tmp_path / "scratch"
+    work.mkdir()
+    (work / "other").write_text("keep me")
+    used = []
+    real = tempfile.TemporaryDirectory
+    monkeypatch.setattr(
+        tempfile,
+        "TemporaryDirectory",
+        lambda **kw: used.append(kw["dir"]) or real(**kw),
+    )
+
+    common = ["--buckets", "2", "--work", str(work)]
+    records_cli.main([str(raw24), "--out", str(rec), *common])
+    build_bulk.main(
+        [str(rec), "--out", str(tmp_path / "bulk"), "--layout", "s3", *common]
+    )
+    derive.main(
+        [str(raw25), "--records", str(rec), "--out", str(tmp_path / "rep"), *common]
+    )
+
+    assert used == [work] * 3
+    assert [p.name for p in work.iterdir()] == ["other"]
+
+
+@pytest.mark.parametrize("cli", [records_cli, build_bulk, derive])
+def test_missing_work_folder_is_refused(tmp_path, cli):
+    with pytest.raises(SystemExit):
+        cli.main([str(tmp_path), "--work", str(tmp_path / "missing")])
 
 
 def test_person_renamed_across_buckets_is_written_once(tmp_path):

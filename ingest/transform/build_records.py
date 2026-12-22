@@ -5,8 +5,8 @@ from __future__ import annotations
 import argparse
 import gzip
 import json
-import shutil
 import sys
+import tempfile
 import time
 from collections import Counter
 from collections.abc import Iterable, Iterator
@@ -73,52 +73,54 @@ def _authored(folder: Folder) -> Counter[str]:
 
 
 def run(
-    files: Iterable[Path], keep: set[int] | None, out: Path, buckets: int = 1
+    files: Iterable[Path],
+    keep: set[int] | None,
+    out: Path,
+    buckets: int = 1,
+    work: Path | None = None,
 ) -> dict:
     """Write one NDJSON file per entity to `out` and return the summary.
 
     Accepted events are spilled to `buckets` files by repository id and each bucket
     is folded alone, so memory holds one bucket. This is exact because no record or
     link spans repositories. People do, so each keeps its latest version across
-    buckets.
+    buckets. The spilled files go to a temporary folder in `work` (default `out`).
     """
     screen, validate, counts = Screen(), Validator(), Counter()
     start = time.perf_counter()
-    work = out / "buckets"
-    work.mkdir(parents=True, exist_ok=True)
-
-    paths = [work / f"{i}.ndjson.gz" for i in range(buckets)]
-    spill = [gzip.open(p, "wt", compresslevel=1) for p in paths]
-    try:
-        for ev in accepted(files, keep, screen, validate, counts):
-            spill[ev["repo"]["id"] % buckets].write(json.dumps(ev) + "\n")
-    finally:
-        for f in spill:
-            f.close()
-
+    out.mkdir(parents=True, exist_ok=True)
     records, links, authored, forks = Counter(), Counter(), Counter(), Counter()
     people: dict[int, tuple] = {}
-    outputs = {e: open(out / f"{e}.ndjson", "w") for e in ENTITIES if e != "person"}
-    try:
-        for path in paths:
-            with gzip.open(path, "rt") as f:
-                folder, bucket_links, bucket_forks = fold(map(json.loads, f))
-            path.unlink()
-            links.update(bucket_links)
-            forks.update(bucket_forks)
-            authored.update(_authored(folder))
-            for entity, f in outputs.items():
-                for rec in folder.records[entity].values():
-                    f.write(json.dumps(rec, ensure_ascii=False) + "\n")
-                    records[entity] += 1
-            for pid, rec in folder.records["person"].items():
-                version = folder.versions[("person", pid)]
-                if version >= people.get(pid, (("", -1),))[0]:
-                    people[pid] = (version, rec)
-    finally:
-        for f in outputs.values():
-            f.close()
-        shutil.rmtree(work)
+    with tempfile.TemporaryDirectory(prefix="buckets-", dir=work or out) as tmp:
+        paths = [Path(tmp) / f"{i}.ndjson.gz" for i in range(buckets)]
+        spill = [gzip.open(p, "wt", compresslevel=1) for p in paths]
+        try:
+            for ev in accepted(files, keep, screen, validate, counts):
+                spill[ev["repo"]["id"] % buckets].write(json.dumps(ev) + "\n")
+        finally:
+            for f in spill:
+                f.close()
+
+        outputs = {e: open(out / f"{e}.ndjson", "w") for e in ENTITIES if e != "person"}
+        try:
+            for path in paths:
+                with gzip.open(path, "rt") as f:
+                    folder, bucket_links, bucket_forks = fold(map(json.loads, f))
+                path.unlink()
+                links.update(bucket_links)
+                forks.update(bucket_forks)
+                authored.update(_authored(folder))
+                for entity, f in outputs.items():
+                    for rec in folder.records[entity].values():
+                        f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+                        records[entity] += 1
+                for pid, rec in folder.records["person"].items():
+                    version = folder.versions[("person", pid)]
+                    if version >= people.get(pid, (("", -1),))[0]:
+                        people[pid] = (version, rec)
+        finally:
+            for f in outputs.values():
+                f.close()
 
     with open(out / "person.ndjson", "w") as f:
         for _, rec in people.values():
@@ -158,9 +160,16 @@ def main(argv: list[str] | None = None) -> int:
         default=1,
         help="fold N repository buckets one at a time to bound memory",
     )
+    p.add_argument(
+        "--work",
+        type=Path,
+        help="existing folder for temporary files (default: the output folder)",
+    )
     args = p.parse_args(argv)
     if args.buckets < 1:
         p.error("--buckets must be at least 1")
+    if args.work and not args.work.is_dir():
+        p.error(f"--work is not an existing folder: {args.work}")
 
     files = sorted(args.folder.glob("*.json.gz"))
     if not files:
@@ -172,7 +181,7 @@ def main(argv: list[str] | None = None) -> int:
         "files": len(files),
         "repo_list": str(args.repos) if args.repos else None,
         "buckets": args.buckets,
-        **run(files, keep, args.out, args.buckets),
+        **run(files, keep, args.out, args.buckets, args.work),
     }
     text = json.dumps(summary, indent=2)
     (args.out / "summary.json").write_text(text)

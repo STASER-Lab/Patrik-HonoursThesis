@@ -96,6 +96,7 @@ python -m ingest.transform.build_records data/raw --out data/records
 |---|---|
 | `--repos ingest/select/10gb.txt` | Keep only a tier's repositories. Without it, every repository is kept. |
 | `--buckets N` | Fold N repository buckets one at a time to bound memory. 1 (the default) is fine for a day of data. Start around 16 for 100 GB and 128 for 1 TB, and measure. |
+| `--work DIR` | Put the temporary bucket files in `DIR`, for example a fast local disk. Defaults to the output folder. `build_bulk` and `derive` take it too. |
 
 The command prints and saves `data/records/summary.json`: events read, rejected (and why), forks dropped, records written per entity, links found, and the share of records written by bots.
 
