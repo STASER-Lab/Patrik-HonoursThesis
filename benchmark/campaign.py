@@ -6,6 +6,8 @@ HONS_RESULTS_DIR, so `benchmark.analyse` reads exactly this campaign. The first
 failing step stops the campaign and prints its command. Within each repetition the
 layouts are rotated, as in Rally's params, so no layout always goes first.
 
+Every layout is reset once before the first repetition, so all repetitions measure
+the same kind of index (a clone) with the campaign's replica count.
 Order of one repetition: Rally latency, Rally throughput (both on the untouched 2024
 indexes), then per layout: reset, replay, reset (so the next step starts from 2024).
 """
@@ -41,6 +43,10 @@ def plan(
     shards: int | None = None,
     replicas: int = 0,
 ) -> list[list[str]]:
+    def reset(layout: str) -> list[str]:
+        cmd = [*PY, "benchmark.replay.reset", "--layout", layout, "--tier", tier]
+        return [*cmd, "--replicas", str(replicas)]
+
     steps: list[list[str]] = []
     # Each timed load replaces the indexes. Stale base- copies then make the
     # prepare step refuse, rather than replays starting from an older load.
@@ -65,6 +71,7 @@ def plan(
                     "--prepare",
                 ]
             )
+    steps += [reset(s) for s in layouts]
     for r in range(repetitions):
         params = folder / f"rally-params-r{r}.json"
         steps.append(
@@ -80,10 +87,9 @@ def plan(
                 )
             )
         for s in rotated(layouts, r):
-            reset = [*PY, "benchmark.replay.reset", "--layout", s, "--tier", tier]
             run = [*PY, "benchmark.replay.run", "--layout", s, "--tier", tier]
             run += ["--batch-events", str(batch_events), "--repetition", str(r)]
-            steps += [reset, _monitored(f"replay-{s}-r{r}", run), reset]
+            steps += [reset(s), _monitored(f"replay-{s}-r{r}", run), reset(s)]
     steps.append([*PY, "benchmark.measure_storage", "--layout", "all", "--tier", tier])
     return steps
 

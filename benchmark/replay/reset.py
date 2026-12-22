@@ -1,10 +1,10 @@
 """Reset one layout's indexes to the untouched 2024 state before each replay.
 
 --prepare (once, after loading): write-block each index and clone it to
-base-<index>, which stays write-blocked and is never replayed on.
+base-<index>, which stays write-blocked, has no replicas and is never replayed on.
 Default (before every repetition): delete the layout's indexes and clone them back
-from base-, with no replicas and refresh off. Clones hard-link segment files, so
-this takes seconds and little disk.
+from base-, with --replicas replicas and refresh off. Clones hard-link segment files,
+so primaries take seconds and little disk. Replicas are full copies.
 """
 
 from __future__ import annotations
@@ -20,9 +20,10 @@ from ingest.load.mappings import LAYOUTS, index_definitions
 
 BASE = "base-"
 # Clone keeps the source's settings, including its write block, but not
-# number_of_replicas, so both are set on every clone
+# number_of_replicas, so reset sets both on every clone. The request cache is turned
+# off here too, for indexes restored from snapshots older than that setting
 CLONE_SETTINGS = {
-    "index.number_of_replicas": 0,
+    "index.requests.cache.enable": False,
     "index.refresh_interval": "-1",
     "index.blocks.write": None,
 }
@@ -45,13 +46,13 @@ def prepare(es, indexes: list[str]) -> None:
         _clone(es, i, BASE + i, {"index.number_of_replicas": 0})
 
 
-def reset(es, indexes: list[str]) -> None:
+def reset(es, indexes: list[str], replicas: int = 0) -> None:
     if missing := [i for i in indexes if not es.indices.exists(index=BASE + i)]:
         sys.exit(f"No base copy for {missing}: run with --prepare first")
     for i in indexes:
         if es.indices.exists(index=i):
             es.indices.delete(index=i)
-        _clone(es, BASE + i, i, CLONE_SETTINGS)
+        _clone(es, BASE + i, i, CLONE_SETTINGS | {"index.number_of_replicas": replicas})
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -59,13 +60,17 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--layout", choices=LAYOUTS, required=True)
     p.add_argument("--tier", default="dev")
     p.add_argument("--prepare", action="store_true", help="make the base- copies")
+    p.add_argument("--replicas", type=int, default=0, help="not used by --prepare")
     p.add_argument("--env-file", type=Path)
     args = p.parse_args(argv)
 
     es = client(args.env_file)
     indexes = names(args.layout, args.tier)
     start = time.perf_counter()
-    (prepare if args.prepare else reset)(es, indexes)
+    if args.prepare:
+        prepare(es, indexes)
+    else:
+        reset(es, indexes, args.replicas)
     seconds = round(time.perf_counter() - start, 1)
     counts = {i: es.count(index=i)["count"] for i in indexes}
     print(json.dumps({"prepare": args.prepare, "seconds": seconds, "counts": counts}))
