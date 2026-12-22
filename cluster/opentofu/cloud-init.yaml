@@ -1,20 +1,18 @@
 #cloud-config
-# First-boot setup for every VM.
-# Changes to user-data may require VM replacement.
 
-# 1. Operating system updates
+# System updates
 package_update: true
 package_upgrade: true
 package_reboot_if_required: true
 
-# 2. Elasticsearch kernel configuration
+# 2. ES kernel configuration
 write_files:
   - path: /etc/sysctl.d/99-elasticsearch.conf
     content: |
       vm.max_map_count = 262144
 
 
-# 3. Format the OpenStack ephemeral disk
+# 3. OpenStack ephemeral disk formatting
 # WARNING: overwrite: true destroys existing filesystem data.
 fs_setup:
   - label: data
@@ -25,6 +23,6 @@ fs_setup:
 mounts:
   - [ephemeral0, /data, ext4, "defaults,noatime,nofail", "0", "2"]
 
-# 4. Mount ephemeral storage at /data
+# Mount ephemeral storage at /data
 runcmd:
   - sysctl --system

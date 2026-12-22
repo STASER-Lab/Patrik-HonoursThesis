@@ -1,0 +1,23 @@
+#cloud-config
+# First-boot setup for the tooling VM.
+# Changes to user-data may require VM replacement.
+
+# 1. Operating system updates
+package_update: true
+package_upgrade: true
+package_reboot_if_required: true
+
+# 2. Format the OpenStack ephemeral disk and mount it at /scratch, for temporary files.
+# The persistent volume is NOT set up here: it is attached after the VM is created,
+# and setup-tooling.sh mounts it at /data.
+fs_setup:
+  - label: scratch
+    device: ephemeral0
+    filesystem: ext4
+    overwrite: true
+
+mounts:
+  - [ephemeral0, /scratch, ext4, "defaults,noatime,nofail", "0", "2"]
+
+runcmd:
+  - chown ubuntu:ubuntu /scratch
