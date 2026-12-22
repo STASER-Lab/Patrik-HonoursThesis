@@ -103,6 +103,12 @@ def test_s4_parents_are_lookup_indexes_and_children_are_not():
     assert d["s4-dev-comment"]["settings"]["index"]["number_of_shards"] == 3
 
 
+def test_request_cache_is_off_on_every_index():
+    for s in LAYOUTS:
+        for name, d in index_definitions(s, "dev").items():
+            assert d["settings"]["index"]["requests.cache.enable"] is False, name
+
+
 def test_same_field_has_same_type_in_every_layout():
     for s in LAYOUTS:
         for m in entity_mappings(s).values():
