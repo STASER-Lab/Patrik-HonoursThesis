@@ -26,7 +26,7 @@
     },
     {
       "name": "throughput",
-      "description": "Several clients per layout, each sending a random mix of its verified queries and repositories",
+      "description": "Several clients per layout, each sending a random mix of the queries and repositories that every layout passed",
       "schedule": [
         {% for layout in layouts %}
         {
@@ -36,7 +36,7 @@
             "param-source": "layout-mix",
             "layout": "{{ layout }}",
             "tier": "{{ tier }}",
-            "mix": {{ mix[layout] | tojson }},
+            "mix": {{ mix | tojson }},
             "seed": {{ seed }}
           },
           "clients": {{ clients }},
