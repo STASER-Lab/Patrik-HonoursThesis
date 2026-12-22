@@ -8,6 +8,7 @@ from __future__ import annotations
 import argparse
 import csv
 import gzip
+import http.client
 import shutil
 import sys
 import urllib.error
@@ -87,7 +88,8 @@ def download_hour(hour: datetime, out_dir: Path) -> Result:
         if e.code == 404:
             return Result(hour, "missing", detail="404 not found")
         return Result(hour, "failed", detail=f"HTTP {e.code}")
-    except OSError as e:
+    # A transfer cut off midway raises IncompleteRead, which is not an OSError
+    except (OSError, http.client.HTTPException) as e:
         return Result(hour, "failed", detail=f"{type(e).__name__}: {e}")
     finally:
         part.unlink(missing_ok=True)

@@ -1,4 +1,5 @@
 import gzip
+import http.client
 import io
 import urllib.error
 from datetime import datetime
@@ -30,6 +31,17 @@ def test_truncated_download_is_not_kept(tmp_path, monkeypatch):
     assert not list(tmp_path.iterdir())
     serve(monkeypatch, good)
     assert dl.download_hour(H, tmp_path).status == "ok"
+
+
+def test_transfer_cut_off_midway_is_a_failed_hour(tmp_path, monkeypatch):
+    class Cut(io.BytesIO):
+        def read(self, *args):
+            raise http.client.IncompleteRead(b"partial")
+
+    monkeypatch.setattr(dl, "fetch", lambda url: Cut())
+    result = dl.download_hour(H, tmp_path)
+    assert result.status == "failed" and "IncompleteRead" in result.detail
+    assert not list(tmp_path.iterdir())
 
 
 def test_404_is_recorded_as_missing(tmp_path, monkeypatch):
