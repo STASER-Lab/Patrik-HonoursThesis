@@ -90,7 +90,8 @@ def plan(
             run = [*PY, "benchmark.replay.run", "--layout", s, "--tier", tier]
             run += ["--batch-events", str(batch_events), "--repetition", str(r)]
             steps += [reset(s), _monitored(f"replay-{s}-r{r}", run), reset(s)]
-    steps.append([*PY, "benchmark.measure_storage", "--layout", "all", "--tier", tier])
+    storage = [*PY, "benchmark.measure_storage", "--tier", tier]
+    steps.append([*storage, "--layouts", ",".join(layouts)])
     return steps
 
 
@@ -147,7 +148,10 @@ def main(argv: list[str] | None = None) -> int:
         print(f"\n=== step {i}/{len(steps)}: {shlex.join(cmd)}", flush=True)
         if subprocess.run(cmd, env=env).returncode != 0:
             sys.exit(f"Step {i} failed: {shlex.join(cmd)}")
-    print(f"\nDone. Next: python -m benchmark.analyse {folder} --tier {args.tier}")
+    print(
+        f"\nDone. Next: python -m benchmark.analyse {folder} --tier {args.tier} "
+        f"--layouts {args.layouts}"
+    )
     return 0
 
 

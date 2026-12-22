@@ -1,4 +1,5 @@
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -71,6 +72,25 @@ def test_loads_come_first_and_storage_last():
     assert all("--shards 4" in s and "--recreate" in s for s in steps[:3])
     assert _module(steps[3]) == "benchmark.check_answers"
     assert _module(steps[-1]) == "benchmark.measure_storage"
+
+
+def test_a_campaign_on_some_layouts_never_asks_for_the_others(
+    tmp_path, monkeypatch, capsys
+):
+    monkeypatch.chdir(tmp_path)
+    ran = []
+    monkeypatch.setattr(
+        campaign.subprocess,
+        "run",
+        lambda cmd, env: ran.append(" ".join(cmd)) or SimpleNamespace(returncode=0),
+    )
+    argv = ["--tier", "t", "--name", "x", "--layouts", "s1,s4", "--repetitions", "1"]
+    assert campaign.main([*argv, "--loads", "1", "--shards", "4"]) == 0
+    assert ran[-1].endswith("measure_storage --tier t --layouts s1,s4")
+    assert not [c for c in ran if "s2" in c or "s3" in c or "--layout all" in c]
+    assert "benchmark.analyse data/results/t-x --tier t --layouts s1,s4" in (
+        capsys.readouterr().out
+    )
 
 
 def test_loads_need_an_explicit_shard_count():
