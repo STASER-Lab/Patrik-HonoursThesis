@@ -390,7 +390,8 @@ class FakeES:
             put_settings=call("put_settings"),
             refresh=call("refresh"),
         )
-        self.cluster = SimpleNamespace(health=call("health"))
+        self.health = {"status": "green", "timed_out": False}
+        self.cluster = SimpleNamespace(health=lambda **kw: self.health)
 
     def _delete(self, index):
         self.calls.append(("delete", {"index": index}))
@@ -431,6 +432,13 @@ def test_reset_clones_back_with_replicas_refresh_off_and_writes_allowed():
         "index.blocks.write": None,
     }
     assert es.docs["s1-t-issue"] == 3
+
+
+def test_reset_stops_when_a_clone_does_not_turn_green():
+    es = FakeES({"base-s1-t-issue": 3})
+    es.health = {"status": "yellow", "timed_out": True}
+    with pytest.raises(SystemExit, match="s1-t-issue is still yellow"):
+        reset.reset(es, ["s1-t-issue"], replicas=1)
 
 
 def _writes_file(path, ops_per_event):

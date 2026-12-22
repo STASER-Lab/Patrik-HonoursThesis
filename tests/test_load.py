@@ -309,6 +309,14 @@ def test_load_runs_with_refresh_off_and_times_one_refresh_per_index(
     assert 0 <= r["refresh_seconds"] <= r["seconds"]
 
 
+def test_client_waits_longer_than_a_large_refresh_or_replica_copy(monkeypatch):
+    made = []
+    monkeypatch.setattr(connect, "Elasticsearch", lambda url, **kw: made.append(kw))
+    connect.client()
+    connect.client(request_timeout=10)
+    assert [kw["request_timeout"] for kw in made] == [3600, 10]
+
+
 def test_environment_records_each_nodes_heap_memory_limit_and_processors():
     info = {
         "n2": {"name": "hons-es-data-1", "os": {"allocated_processors": 16}},

@@ -35,7 +35,9 @@ def names(layout: str, tier: str) -> list[str]:
 
 def _clone(es, source: str, target: str, settings: dict) -> None:
     es.indices.clone(index=source, target=target, settings=settings)
-    es.cluster.health(index=target, wait_for_status="green", timeout="10m")
+    health = es.cluster.health(index=target, wait_for_status="green", timeout="30m")
+    if health["timed_out"]:
+        sys.exit(f"{target} is still {health['status']} after 30 minutes, not green")
 
 
 def prepare(es, indexes: list[str]) -> None:
