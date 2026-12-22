@@ -7,6 +7,7 @@ import gzip
 import json
 import shutil
 import sys
+import tempfile
 from collections import defaultdict
 from collections.abc import Callable, Iterable, Iterator
 from pathlib import Path
@@ -84,8 +85,8 @@ def documents(
 
     Document ids are the records' natural keys, so loading twice overwrites rather
     than duplicates. S2 and S3 hold every issue and PR of a bucket in memory. With
-    buckets > 1 the linked entities are first spilled to `work` by repo_id and each
-    bucket is built alone.
+    buckets > 1 the linked entities are first spilled by repo_id to a temporary folder
+    in `work` and each bucket is built alone.
     """
     if layout not in LAYOUTS:
         raise ValueError(layout)
@@ -104,13 +105,10 @@ def documents(
         return
     if work is None:
         raise ValueError("buckets > 1 needs a work directory")
-    shutil.rmtree(work, ignore_errors=True)
-    try:
-        for bucket in spill(records_dir, work, buckets):
+    with tempfile.TemporaryDirectory(prefix="buckets-", dir=work) as tmp:
+        for bucket in spill(records_dir, Path(tmp), buckets):
             yield from _linked(layout, lambda e, b=bucket: _read_bucket(b, e))
             shutil.rmtree(bucket)
-    finally:
-        shutil.rmtree(work, ignore_errors=True)
 
 
 def _linked(
@@ -170,15 +168,19 @@ def nested_count(doc: dict) -> int:
     return sum(len(doc.get(key, [])) for key in ("comments", "reviews", "links"))
 
 
-def write_bulk(layout: str, records_dir: Path, out_dir: Path, buckets: int = 1) -> dict:
+def write_bulk(
+    layout: str,
+    records_dir: Path,
+    out_dir: Path,
+    buckets: int = 1,
+    work: Path | None = None,
+) -> dict:
     out = out_dir / layout
     out.mkdir(parents=True, exist_ok=True)
     files, stats = {}, defaultdict(lambda: {"docs": 0, "bytes": 0})
     nested = {"max_per_doc": 0, "docs_over_limit": 0}
     try:
-        for entity, doc_id, doc in documents(
-            layout, records_dir, buckets, out / "_buckets"
-        ):
+        for entity, doc_id, doc in documents(layout, records_dir, buckets, work or out):
             if entity not in files:
                 files[entity] = open(out / f"{entity}.ndjson", "w")
             src = json.dumps(doc, ensure_ascii=False)
@@ -217,11 +219,19 @@ def main(argv: list[str] | None = None) -> int:
         default=1,
         help="build S2/S3 in N repository buckets one at a time to bound memory",
     )
+    p.add_argument(
+        "--work",
+        type=Path,
+        help="existing folder for temporary files (default: the output folder)",
+    )
     args = p.parse_args(argv)
     if args.buckets < 1:
         p.error("--buckets must be at least 1")
+    if args.work and not args.work.is_dir():
+        p.error(f"--work is not an existing folder: {args.work}")
     for s in LAYOUTS if args.layout == "all" else (args.layout,):
-        print(json.dumps(write_bulk(s, args.records, args.out, args.buckets)))
+        summary = write_bulk(s, args.records, args.out, args.buckets, args.work)
+        print(json.dumps(summary))
     return 0
 
 

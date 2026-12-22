@@ -457,7 +457,7 @@ def test_bucket_count_does_not_change_the_records(tmp_path):
     for n in (1, 2, 3):
         out = tmp_path / f"out{n}"
         assert main([str(raw), "--out", str(out), "--buckets", str(n)]) == 0
-        assert not (out / "buckets").exists()
+        assert not list(out.glob("buckets-*"))
         summary = json.loads((out / "summary.json").read_text())
         for k in ("seconds", "buckets"):
             summary.pop(k)

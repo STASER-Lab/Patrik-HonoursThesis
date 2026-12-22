@@ -208,16 +208,16 @@ def many_repos_dir(tmp_path):
 @pytest.mark.parametrize("buckets", (2, 3, 7, 50))
 def test_buckets_give_the_same_documents(many_repos_dir, tmp_path, layout, buckets):
     one = list(documents(layout, many_repos_dir))
-    split = list(documents(layout, many_repos_dir, buckets, tmp_path / "work"))
+    split = list(documents(layout, many_repos_dir, buckets, tmp_path))
     assert len(split) == len(one)
     assert dict(((e, i), d) for e, i, d in split) == dict(
         ((e, i), d) for e, i, d in one
     )
-    assert not (tmp_path / "work").exists()
+    assert not list(tmp_path.glob("buckets-*"))
 
 
 def test_bucketed_s3_keeps_tied_children_in_input_order(many_repos_dir, tmp_path):
-    docs = {(e, i): d for e, i, d in documents("s3", many_repos_dir, 3, tmp_path / "w")}
+    docs = {(e, i): d for e, i, d in documents("s3", many_repos_dir, 3, tmp_path)}
     ids = [c["comment_id"] for c in docs["pull_request", "12/5"]["comments"]]
     assert ids == [12077, 12577]
 
@@ -227,7 +227,7 @@ def test_write_bulk_with_buckets_matches_and_cleans_up(many_repos_dir, tmp_path)
         a = write_bulk(layout, many_repos_dir, tmp_path / "one")
         b = write_bulk(layout, many_repos_dir, tmp_path / "many", buckets=4)
         assert a == b
-        assert not (tmp_path / "many" / layout / "_buckets").exists()
+        assert not list((tmp_path / "many" / layout).glob("buckets-*"))
 
 
 def test_buckets_need_a_work_directory(many_repos_dir):

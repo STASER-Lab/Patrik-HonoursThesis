@@ -22,6 +22,7 @@ import json
 import re
 import shutil
 import sys
+import tempfile
 from collections import Counter, defaultdict
 from collections.abc import Iterable, Iterator
 from pathlib import Path
@@ -424,33 +425,40 @@ def run(
     layouts: Iterable[str] = LAYOUTS,
     keep: set[int] | None = None,
     buckets: int = 1,
+    work: Path | None = None,
 ) -> dict:
     """Derive every layout's writes into `out`, using `buckets` repository buckets,
-    and return the summary. Temporary files go to `out`/buckets."""
+    and return the summary. The spilled files go to a temporary folder in `work`
+    (default `out`)."""
     if buckets < 1:
         raise ValueError("buckets must be at least 1")
     layouts = tuple(layouts)
-    work = out / "buckets"
-    shutil.rmtree(work, ignore_errors=True)
-    work.mkdir(parents=True)
-    try:
+    out.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="buckets-", dir=work or out) as tmp:
+        spilled = Path(tmp)
         # Only repositories in the 2024 index can be replayed.
         known = {r["repo_id"] for r in read_records(records_dir, "repository")}
         keep = known if keep is None else keep & known
-        counts = spill_events(files, keep, work, buckets)
+        counts = spill_events(files, keep, spilled, buckets)
         record_dirs = spill(
-            records_dir, work / "records", buckets, ("repository", *LINKED)
+            records_dir, spilled / "records", buckets, ("repository", *LINKED)
         )
         expected = {s: Counter() for s in layouts}
         for i, rdir in enumerate(record_dirs):
-            for s, c in derive_bucket(work, i, rdir, tier, layouts).items():
+            for s, c in derive_bucket(spilled, i, rdir, tier, layouts).items():
                 expected[s].update(c)
             shutil.rmtree(rdir)
         return merge(
-            work, buckets, records_dir, out, tier, layouts, counts, expected, len(files)
+            spilled,
+            buckets,
+            records_dir,
+            out,
+            tier,
+            layouts,
+            counts,
+            expected,
+            len(files),
         )
-    finally:
-        shutil.rmtree(work, ignore_errors=True)
 
 
 def spill_events(files, keep, work: Path, buckets: int) -> Counter:
@@ -594,9 +602,16 @@ def main(argv: list[str] | None = None) -> int:
         default=1,
         help="derive N repository buckets one at a time to bound memory",
     )
+    p.add_argument(
+        "--work",
+        type=Path,
+        help="existing folder for temporary files (default: the output folder)",
+    )
     args = p.parse_args(argv)
     if args.buckets < 1:
         p.error("--buckets must be at least 1")
+    if args.work and not args.work.is_dir():
+        p.error(f"--work is not an existing folder: {args.work}")
 
     files = list(args.folder.glob("*.json.gz"))
     if not files:
@@ -604,7 +619,16 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     keep = {int(x) for x in args.repos.read_text().split()} if args.repos else None
     layouts = LAYOUTS if args.layout == "all" else (args.layout,)
-    summary = run(files, args.records, args.out, args.tier, layouts, keep, args.buckets)
+    summary = run(
+        files,
+        args.records,
+        args.out,
+        args.tier,
+        layouts,
+        keep,
+        args.buckets,
+        args.work,
+    )
     text = json.dumps(summary, indent=2)
     (args.out / "summary.json").write_text(text)
     print(text)
