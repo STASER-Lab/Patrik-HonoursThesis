@@ -276,6 +276,26 @@ def test_q4_labels_first_time_by_earlier_activity():
     }
 
 
+@pytest.mark.parametrize(("layout", "searches"), [("s1", 3), ("s2", 3), ("s3", 1)])
+def test_q4_fetches_the_pr_list_once(monkeypatch, layout, searches):
+    calls = []
+
+    def search(**kw):
+        calls.append(kw)
+        if "aggs" in kw:  # comments, reviews: no responses
+            return {"aggregations": {"c": {"buckets": []}}}
+        hit = {"_source": {**PR, "pr_key": "10/1"}, "sort": ["10/1"]}
+        return {"hits": {"hits": [hit]}}
+
+    times = {1: [contributors.epoch(PR["created_at"])]}
+    monkeypatch.setattr(contributors, "flat_indexes", lambda *a: (times, 2))
+    monkeypatch.setattr(contributors, "nested", lambda *a: (times, 2))
+    es = SimpleNamespace(search=search)
+    answer, requests = getattr(q4, layout)(es, "dev", 10)
+    assert answer["first_time"] == {"prs": 1, "answered": 0, "median_seconds": None}
+    assert len(calls) == searches and requests == searches + 2
+
+
 def test_q5_cohorts_and_90_day_return():
     d = FakeData(
         comment=[
@@ -419,7 +439,7 @@ def test_rally_times_only_the_selected_layouts():
 
 def test_rally_rejects_unknown_layouts():
     with pytest.raises(SystemExit):
-        params.main(["--layouts", "s1,s9"])
+        params.main(["--tier", "dev", "--layouts", "s1,s9"])
 
 
 def test_rally_mix_holds_only_pairs_every_timed_layout_passed():

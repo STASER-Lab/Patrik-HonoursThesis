@@ -40,6 +40,7 @@ from ingest.load.build_bulk import (
     spill,
 )
 from ingest.load.mappings import LAYOUTS, entity_mappings, index_name
+from ingest.paths import require_repo_list, tier_dir
 from ingest.transform.build_records import accepted
 from ingest.transform.fold import ENTITIES, Folder, key
 from ingest.transform.links import links_for
@@ -591,9 +592,9 @@ def _index_of(op: list) -> str:
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("folder", type=Path, help="GH Archive hour files to replay")
-    p.add_argument("--records", type=Path, default=Path("data/records"))
-    p.add_argument("--out", type=Path, default=Path("data/replay"))
-    p.add_argument("--tier", default="dev")
+    p.add_argument("--records", type=Path, help="default: data/<tier>/records")
+    p.add_argument("--out", type=Path, help="default: data/<tier>/replay")
+    p.add_argument("--tier", required=True)
     p.add_argument("--layout", choices=LAYOUTS + ("all",), default="all")
     p.add_argument("--repos", type=Path, help="the tier's repository id file")
     p.add_argument(
@@ -612,7 +613,10 @@ def main(argv: list[str] | None = None) -> int:
         p.error("--buckets must be at least 1")
     if args.work and not args.work.is_dir():
         p.error(f"--work is not an existing folder: {args.work}")
+    require_repo_list(p, args.tier, args.repos)
 
+    records = args.records or tier_dir(args.tier, "records")
+    out = args.out or tier_dir(args.tier, "replay")
     files = list(args.folder.glob("*.json.gz"))
     if not files:
         print(f"No *.json.gz files in {args.folder}", file=sys.stderr)
@@ -621,8 +625,8 @@ def main(argv: list[str] | None = None) -> int:
     layouts = LAYOUTS if args.layout == "all" else (args.layout,)
     summary = run(
         files,
-        args.records,
-        args.out,
+        records,
+        out,
         args.tier,
         layouts,
         keep,
@@ -630,7 +634,7 @@ def main(argv: list[str] | None = None) -> int:
         args.work,
     )
     text = json.dumps(summary, indent=2)
-    (args.out / "summary.json").write_text(text)
+    (out / "summary.json").write_text(text)
     print(text)
     return 0
 

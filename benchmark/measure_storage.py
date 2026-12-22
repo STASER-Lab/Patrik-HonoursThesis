@@ -42,7 +42,7 @@ def measure(es, indexes: list[str], force_merge: bool = True) -> dict[str, dict]
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("--layout", choices=LAYOUTS + ("all",), required=True)
-    p.add_argument("--tier", default="dev")
+    p.add_argument("--tier", required=True)
     p.add_argument("--env-file", type=Path)
     p.add_argument("--no-force-merge", action="store_true")
     args = p.parse_args(argv)

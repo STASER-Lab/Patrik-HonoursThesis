@@ -8,6 +8,8 @@ import sys
 import time
 from pathlib import Path
 
+from ingest.paths import tier_dir
+
 from .connect import client, save_result
 from .mappings import LAYOUTS, index_definitions, index_name
 
@@ -70,8 +72,8 @@ def load_index(es, index: str, path: Path, batch_docs: int) -> dict:
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("--layout", choices=LAYOUTS, required=True)
-    p.add_argument("--tier", default="dev")
-    p.add_argument("--bulk-dir", type=Path, default=Path("data/bulk"))
+    p.add_argument("--tier", required=True)
+    p.add_argument("--bulk-dir", type=Path, help="default: data/<tier>/bulk")
     p.add_argument("--batch-docs", type=int, default=1000)
     p.add_argument("--shards", type=int, default=1)
     p.add_argument("--replicas", type=int, default=0)
@@ -79,14 +81,15 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--recreate", action="store_true", help="replace existing indexes")
     args = p.parse_args(argv)
 
-    files = sorted((args.bulk_dir / args.layout).glob("*.ndjson"))
+    bulk_dir = args.bulk_dir or tier_dir(args.tier, "bulk")
+    files = sorted((bulk_dir / args.layout).glob("*.ndjson"))
     defs = index_definitions(args.layout, args.tier, args.shards, args.replicas)
     plan = [(index_name(args.layout, args.tier, f.stem), f) for f in files]
     for idx, path in plan:
         if idx not in defs:
             sys.exit(f"{path} has no index in layout {args.layout}")
     if missing := sorted(set(defs) - {idx for idx, _ in plan}):
-        sys.exit(f"No bulk file in {args.bulk_dir / args.layout} for {missing}")
+        sys.exit(f"No bulk file in {bulk_dir / args.layout} for {missing}")
 
     es = client(args.env_file)
     create_indexes(es, defs, args.recreate)

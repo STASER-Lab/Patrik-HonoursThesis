@@ -12,6 +12,8 @@ from collections import Counter
 from collections.abc import Iterable, Iterator
 from pathlib import Path
 
+from ingest.paths import require_repo_list, tier_dir
+
 from .fold import ENTITIES, Folder
 from .links import add_links
 from .screen import Screen
@@ -150,7 +152,8 @@ def run(
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("folder", type=Path)
-    p.add_argument("--out", type=Path, default=Path("data/records"))
+    p.add_argument("--tier", required=True)
+    p.add_argument("--out", type=Path, help="default: data/<tier>/records")
     p.add_argument(
         "--repos", type=Path, help="file of repository ids to keep (one per line)"
     )
@@ -170,21 +173,23 @@ def main(argv: list[str] | None = None) -> int:
         p.error("--buckets must be at least 1")
     if args.work and not args.work.is_dir():
         p.error(f"--work is not an existing folder: {args.work}")
+    require_repo_list(p, args.tier, args.repos)
 
     files = sorted(args.folder.glob("*.json.gz"))
     if not files:
         print(f"No *.json.gz files in {args.folder}", file=sys.stderr)
         return 1
+    out = args.out or tier_dir(args.tier, "records")
     keep = {int(x) for x in args.repos.read_text().split()} if args.repos else None
 
     summary = {
         "files": len(files),
         "repo_list": str(args.repos) if args.repos else None,
         "buckets": args.buckets,
-        **run(files, keep, args.out, args.buckets, args.work),
+        **run(files, keep, out, args.buckets, args.work),
     }
     text = json.dumps(summary, indent=2)
-    (args.out / "summary.json").write_text(text)
+    (out / "summary.json").write_text(text)
     print(text)
     return 0
 

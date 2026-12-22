@@ -78,7 +78,7 @@ def _pr_list(es, layout, tier, repo_id):
     return {h["_source"]["pr_key"]: h["_source"] for h in hits}, n
 
 
-def s1(es, tier, repo_id):
+def _s1(es, tier, repo_id):
     prs, n = _pr_list(es, "s1", tier, repo_id)
     first: dict = {}
     for entity, key_field, time_field, extra in _CHILDREN:
@@ -104,10 +104,10 @@ def s1(es, tier, repo_id):
         for b in buckets:
             if (pr := prs.get(b["key"]["pr"])) and b["key"]["who"] != pr["author_id"]:
                 keep_earliest(first, b["key"]["pr"], b["t"]["value_as_string"])
-    return _finish(prs, first), n
+    return prs, first, n
 
 
-def s2(es, tier, repo_id):
+def _s2(es, tier, repo_id):
     prs, n = _pr_list(es, "s2", tier, repo_id)
     not_self = {
         "script": {
@@ -139,10 +139,10 @@ def s2(es, tier, repo_id):
         n += m
         for b in buckets:
             keep_earliest(first, b["key"]["pr"], b["t"]["value_as_string"])
-    return _finish(prs, first), n
+    return prs, first, n
 
 
-def s3(es, tier, repo_id):
+def _s3(es, tier, repo_id):
     hits, n = search_all(
         es,
         index_name("s3", tier, "pull_request"),
@@ -168,7 +168,30 @@ def s3(es, tier, repo_id):
             for c in pr.get(child, ()):
                 if not c["author_is_bot"] and c["author_id"] != pr["author_id"]:
                     keep_earliest(first, pr["pr_key"], c[tf])
-    return _finish(prs, first), n
+    return prs, first, n
+
+
+def with_prs(layout: str, es, tier, repo_id):
+    """(answer, PRs, requests) for S1 to S3. Q4 needs both the answer and the PRs, and
+    fetching the PRs again would time a request that no client needs to make."""
+    fetch = {"s1": _s1, "s2": _s2, "s3": _s3}[layout]
+    prs, first, n = fetch(es, tier, repo_id)
+    return _finish(prs, first), prs, n
+
+
+def s1(es, tier, repo_id):
+    answer, _, n = with_prs("s1", es, tier, repo_id)
+    return answer, n
+
+
+def s2(es, tier, repo_id):
+    answer, _, n = with_prs("s2", es, tier, repo_id)
+    return answer, n
+
+
+def s3(es, tier, repo_id):
+    answer, _, n = with_prs("s3", es, tier, repo_id)
+    return answer, n
 
 
 def s4(es, tier, repo_id):
@@ -181,8 +204,6 @@ def s4(es, tier, repo_id):
         f'created_at >= TO_DATETIME("{WINDOW_START}") '
         f'AND created_at < TO_DATETIME("{WINDOW_END}")'
     )
-    # Comments and reviews are read together: reviews have no parent_type, and
-    # COALESCE merges the two schemas
     answered = esql_rows(
         es,
         f"""

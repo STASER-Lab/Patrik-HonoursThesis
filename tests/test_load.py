@@ -286,7 +286,8 @@ def _run_load(tmp_path, monkeypatch, es):
     monkeypatch.setattr(
         index_bulk, "save_result", lambda name, es, data: saved.update(data) or "x"
     )
-    argv = ["--layout", "s1", "--bulk-dir", str(_bulk_dir(tmp_path)), "--recreate"]
+    argv = ["--tier", "dev", "--layout", "s1", "--recreate"]
+    argv += ["--bulk-dir", str(_bulk_dir(tmp_path))]
     return index_bulk.main(argv), saved
 
 

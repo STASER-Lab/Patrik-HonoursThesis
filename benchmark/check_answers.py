@@ -13,6 +13,7 @@ from benchmark.queries.common import EsqlRowLimit
 from benchmark.repositories import QUERIES, ReferenceData, load_or_pick
 from ingest.load.connect import client, save_result
 from ingest.load.mappings import LAYOUTS
+from ingest.paths import tier_dir
 
 
 def diff(expected, actual, limit: int = 3) -> str:
@@ -59,8 +60,8 @@ def run_one(q, layout: str, es, tier: str, repo_id: int, expected) -> dict:
 
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--tier", default="dev")
-    p.add_argument("--records", type=Path, default=Path("data/records"))
+    p.add_argument("--tier", required=True)
+    p.add_argument("--records", type=Path, help="default: data/<tier>/records")
     p.add_argument("--queries", default=",".join(QUERIES))
     p.add_argument(
         "--repos",
@@ -75,12 +76,13 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--env-file", type=Path)
     args = p.parse_args(argv)
 
+    records = args.records or tier_dir(args.tier, "records")
     if args.repos == "auto":
-        repos = load_or_pick(args.tier, args.records, args.repick)["repos"]
+        repos = load_or_pick(args.tier, records, args.repick)["repos"]
     else:
         repos = {f"repo{i}": int(x) for i, x in enumerate(args.repos.split(","))}
     print("Repositories:", repos)
-    data = ReferenceData(args.records, set(repos.values()))
+    data = ReferenceData(records, set(repos.values()))
     es = client(args.env_file)
 
     results = []

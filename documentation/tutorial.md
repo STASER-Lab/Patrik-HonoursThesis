@@ -89,27 +89,28 @@ The tiers are drawn from repositories across all of 2024, so building a real tie
 **Transform.** Turn the raw files into records:
 
 ```bash
-python -m ingest.transform.build_records data/raw --out data/records
+python -m ingest.transform.build_records data/raw --tier dev
 ```
 
 | Option | Use |
 |---|---|
-| `--repos ingest/select/10gb.txt` | Keep only a tier's repositories. Without it, every repository is kept. |
+| `--tier` | Required. Names the tier, whose files go to `data/<tier>/`. Every later command finds them from the same `--tier`. |
+| `--repos ingest/select/10gb.txt` | Keep only a tier's repositories. Required for a tier that has a list in `ingest/select/`. Without it (`dev`), every repository is kept. |
 | `--buckets N` | Fold N repository buckets one at a time to bound memory. 1 (the default) is fine for a day of data. Start around 16 for 100 GB and 128 for 1 TB, and measure. |
 | `--work DIR` | Put the temporary bucket files in `DIR`, for example a fast local disk. Defaults to the output folder. `build_bulk` and `derive` take it too. |
 
-The command prints and saves `data/records/summary.json`: events read, rejected (and why), forks dropped, records written per entity, links found, and the share of records written by bots.
+The command prints and saves `data/<tier>/records/summary.json`: events read, rejected (and why), forks dropped, records written per entity, links found, and the share of records written by bots.
 
 **Load.** Build the bulk files for every layout, then load one layout at a time:
 
 ```bash
-python -m ingest.load.build_bulk data/records --layout all
+python -m ingest.load.build_bulk --tier dev --layout all
 python -m ingest.load.index_bulk --layout s1 --tier dev --recreate --env-file elastic-start-local/.env
 ```
 
 | Option | Use |
 |---|---|
-| `--tier` | Names the indexes (for example `s1-dev-issue`), so tiers can sit side by side |
+| `--tier` | Required. Finds the bulk files in `data/<tier>/bulk/` and names the indexes (for example `s1-dev-issue`), so tiers can sit side by side |
 | `--recreate` | Replace the layout's indexes if they exist. Without it, the command stops rather than load into existing data. |
 | `--shards`, `--replicas` | Index settings (defaults 1 and 0) |
 | `--batch-docs` | Documents per bulk request (default 1,000) |
