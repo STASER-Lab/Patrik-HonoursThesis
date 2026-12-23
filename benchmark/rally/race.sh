@@ -3,7 +3,7 @@
 set -euo pipefail
 
 if [ $# -lt 2 ]; then
-  sed -n '4,5p' "$0" >&2
+  echo "Usage: bash benchmark/rally/race.sh <params.json> <report.md> [Rally options]" >&2
   exit 2
 fi
 : "${ES_URL:?run 'source ~/es.env' first}"

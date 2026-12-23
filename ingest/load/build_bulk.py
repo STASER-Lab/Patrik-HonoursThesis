@@ -54,10 +54,14 @@ def copy_link_parents(link: dict, pr: dict, issue: dict | None) -> dict:
 
 
 def spill(
-    records_dir: Path, work: Path, buckets: int, entities: Iterable[str] = LINKED
+    records_dir: Path,
+    work: Path,
+    buckets: int,
+    entities: Iterable[str] = LINKED,
+    keep: set[int] | None = None,
 ) -> list[Path]:
     """Split entities (default: the linked ones) into `buckets` gzip directories by
-    repo_id."""
+    repo_id. `keep` limits them to some repositories."""
     dirs = [work / str(i) for i in range(buckets)]
     for d in dirs:
         d.mkdir(parents=True)
@@ -68,14 +72,16 @@ def spill(
         try:
             with open(records_dir / f"{entity}.ndjson") as f:
                 for line in f:
-                    out[json.loads(line)["repo_id"] % buckets].write(line)
+                    repo_id = json.loads(line)["repo_id"]
+                    if keep is None or repo_id in keep:
+                        out[repo_id % buckets].write(line)
         finally:
             for g in out:
                 g.close()
     return dirs
 
 
-def _read_bucket(bucket: Path, entity: str) -> Iterator[dict]:
+def read_bucket(bucket: Path, entity: str) -> Iterator[dict]:
     with gzip.open(bucket / f"{entity}.ndjson.gz", "rt") as f:
         yield from map(json.loads, f)
 
@@ -109,7 +115,7 @@ def documents(
         raise ValueError("buckets > 1 needs a work directory")
     with tempfile.TemporaryDirectory(prefix="buckets-", dir=work) as tmp:
         for bucket in spill(records_dir, Path(tmp), buckets):
-            yield from _linked(layout, lambda e, b=bucket: _read_bucket(b, e))
+            yield from _linked(layout, lambda e, b=bucket: read_bucket(b, e))
             shutil.rmtree(bucket)
 
 

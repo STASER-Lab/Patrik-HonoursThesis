@@ -15,6 +15,10 @@ from pathlib import Path
 
 from elasticsearch import Elasticsearch
 
+# Seconds. The client's own default is 10, but a refresh after a large load or a wait
+# for replicas takes minutes, and giving up early would stop a campaign
+REQUEST_TIMEOUT = 3600
+
 RESULTS_DIR = Path(os.getenv("HONS_RESULTS_DIR", "data/results"))
 
 
@@ -45,9 +49,13 @@ def settings_from(env_file: Path | None = None) -> dict[str, str | None]:
     }
 
 
-def client(env_file: Path | None = None) -> Elasticsearch:
+def client(
+    env_file: Path | None = None, request_timeout: float = REQUEST_TIMEOUT
+) -> Elasticsearch:
     s = settings_from(env_file)
-    kw = {"ca_certs": s["ca_certs"]} if s["ca_certs"] else {}
+    kw = {"request_timeout": request_timeout}
+    if s["ca_certs"]:
+        kw["ca_certs"] = s["ca_certs"]
     if s["api_key"]:
         kw["api_key"] = s["api_key"]
     elif s["user"] and s["password"]:

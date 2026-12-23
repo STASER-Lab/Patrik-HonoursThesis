@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import json
 import sys
 import time
 from pathlib import Path
@@ -16,12 +15,13 @@ from .mappings import LAYOUTS, index_definitions, index_name
 
 def batches(path: Path, batch_docs: int):
     """Yield (operations, source bytes) per `batch_docs` documents. The file must
-    alternate action and source lines."""
+    alternate action and source lines. They are sent as they are: parsing them would
+    add the client's work to the timed load."""
     ops, nbytes = [], 0
-    with open(path) as f:
+    with open(path, "rb") as f:
         for action, source in zip(f, f, strict=True):
-            ops += [json.loads(action), json.loads(source)]
-            nbytes += len(source.encode()) - 1
+            ops += [action.rstrip(b"\n"), source.rstrip(b"\n")]
+            nbytes += len(ops[-1])
             if len(ops) == 2 * batch_docs:
                 yield ops, nbytes
                 ops, nbytes = [], 0
@@ -109,6 +109,7 @@ def main(argv: list[str] | None = None) -> int:
 
     total_docs = sum(r["docs"] for r in results)
     total_errors = sum(r["errors"] for r in results)
+    mismatched = [r["index"] for r in results if r["docs_counted"] != r["docs"]]
     path = save_result(
         f"load-{args.layout}-{args.tier}",
         es,
@@ -121,11 +122,14 @@ def main(argv: list[str] | None = None) -> int:
             "indexes": results,
             "total_docs": total_docs,
             "total_errors": total_errors,
+            "count_mismatches": mismatched,
             "total_source_mb": round(sum(r["source_mb"] for r in results), 1),
         },
     )
     print(f"Total {total_docs:,} docs, {total_errors} errors. Results: {path}")
-    return 1 if total_errors else 0
+    if mismatched:
+        print(f"Documents sent and counted differ in {mismatched}", file=sys.stderr)
+    return 1 if total_errors or mismatched else 0
 
 
 if __name__ == "__main__":

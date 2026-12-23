@@ -228,9 +228,9 @@ def main(argv: list[str] | None = None) -> int:
         p.error("run Rally through benchmark/rally/race.sh, not esrally directly")
     if args.interval <= 0:
         p.error("--interval must be positive")
-    code, samples_path, summary_path = run(
-        command, args.label, connect.client(args.env_file), args.interval
-    )
+    # A short timeout: a sample that hangs is recorded as an error and sampling goes on
+    es = connect.client(args.env_file, request_timeout=10)
+    code, samples_path, summary_path = run(command, args.label, es, args.interval)
     print(f"Command exited {code}. Saved {samples_path} and {summary_path}")
     return code
 

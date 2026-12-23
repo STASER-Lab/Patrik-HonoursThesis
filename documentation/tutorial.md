@@ -130,7 +130,7 @@ The first run for a tier picks the repositories to ask about and saves them in `
 Measure storage last, because it force-merges the indexes:
 
 ```bash
-python -m benchmark.measure_storage --layout all --tier dev --env-file elastic-start-local/.env
+python -m benchmark.measure_storage --tier dev --env-file elastic-start-local/.env
 ```
 
 Query speed (Rally) and update replay are under construction.

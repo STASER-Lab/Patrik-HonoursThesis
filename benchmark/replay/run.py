@@ -71,7 +71,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--layout", choices=LAYOUTS, required=True)
     p.add_argument("--tier", required=True)
     p.add_argument("--writes", type=Path, help="default: data/<tier>/replay")
-    p.add_argument("--batch-events", type=int, default=200)
+    p.add_argument("--batch-events", type=int, default=1000)
     p.add_argument("--repetition", type=int, default=0)
     p.add_argument("--env-file", type=Path)
     args = p.parse_args(argv)

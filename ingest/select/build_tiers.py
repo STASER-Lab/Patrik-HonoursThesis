@@ -1,6 +1,6 @@
 """Build the nested 10 GB, 100 GB and 1 TB tiers as repository lists.
 
-The input is the pool CSV (`repo_id,events`) from profile/tier_pool_2024.sql.
+The input is the pool CSV (`repo_id,events`) from ingest/profile/tier_pool_2024.sql.
 Repositories are grouped into powers-of-ten bands by event count, and each tier
 fills every band, in a fixed random order, up to that band's share of the pool's
 events. Each tier contains the smaller one, and no repository may exceed CAP of a

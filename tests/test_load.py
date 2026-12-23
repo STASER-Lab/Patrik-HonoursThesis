@@ -248,7 +248,11 @@ def test_load_batches_split_by_document_count(tmp_path):
     p.write_text(
         "".join(f'{{"index":{{"_id":"{i}"}}}}\n{{"n":{i}}}\n' for i in range(5))
     )
-    assert [len(ops) // 2 for ops, _ in batches(p, 2)] == [2, 2, 1]
+    got = list(batches(p, 2))
+    assert [len(ops) // 2 for ops, _ in got] == [2, 2, 1]
+    # The file's own lines, without their newlines, which the client adds
+    assert got[0][0][:2] == [b'{"index":{"_id":"0"}}', b'{"n":0}']
+    assert got[0][1] == len(b'{"n":0}{"n":1}')
 
 
 class FakeLoadES:
@@ -307,6 +311,23 @@ def test_load_runs_with_refresh_off_and_times_one_refresh_per_index(
     assert es.calls[-1][1]["settings"] == {"index": {"refresh_interval": None}}
     r = saved["indexes"][0]
     assert 0 <= r["refresh_seconds"] <= r["seconds"]
+
+
+def test_load_fails_when_documents_are_missing(tmp_path, monkeypatch, capsys):
+    es = FakeLoadES()
+    es.count = lambda index: {"count": 1 if index == "s1-dev-issue" else 2}
+    code, saved = _run_load(tmp_path, monkeypatch, es)
+    assert code == 1
+    assert saved["count_mismatches"] == ["s1-dev-issue"]
+    assert "s1-dev-issue" in capsys.readouterr().err
+
+
+def test_client_waits_longer_than_a_large_refresh_or_replica_copy(monkeypatch):
+    made = []
+    monkeypatch.setattr(connect, "Elasticsearch", lambda url, **kw: made.append(kw))
+    connect.client()
+    connect.client(request_timeout=10)
+    assert [kw["request_timeout"] for kw in made] == [3600, 10]
 
 
 def test_environment_records_each_nodes_heap_memory_limit_and_processors():

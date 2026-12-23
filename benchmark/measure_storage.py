@@ -41,7 +41,7 @@ def measure(es, indexes: list[str], force_merge: bool = True) -> dict[str, dict]
 
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    p.add_argument("--layout", choices=LAYOUTS + ("all",), required=True)
+    p.add_argument("--layouts", default=",".join(LAYOUTS))
     p.add_argument("--tier", required=True)
     p.add_argument("--env-file", type=Path)
     p.add_argument("--no-force-merge", action="store_true")
@@ -50,7 +50,7 @@ def main(argv: list[str] | None = None) -> int:
     es = client(args.env_file)
     key = "as_loaded" if args.no_force_merge else "merged"
     report = {"tier": args.tier, "layouts": {}}
-    for s in LAYOUTS if args.layout == "all" else (args.layout,):
+    for s in args.layouts.split(","):
         names = list(index_definitions(s, args.tier))
         m = measure(es, names, force_merge=not args.no_force_merge)
         total = round(sum(v[key]["store_mb"] for v in m.values()), 1)

@@ -145,6 +145,20 @@ def test_pick_repos_ranks_only_eligible(records_dir):
     assert picks["eligible"] == 3
 
 
+@pytest.mark.parametrize("buckets", [2, 7])
+def test_buckets_pick_the_same_repositories(records_dir, buckets):
+    before = sorted(p.name for p in records_dir.iterdir())
+    one = repositories.pick_repos(records_dir, buckets=1)
+    assert repositories.pick_repos(records_dir, buckets=buckets) == one
+    assert sorted(p.name for p in records_dir.iterdir()) == before
+
+
+def test_large_records_are_picked_from_in_buckets(records_dir, monkeypatch):
+    assert repositories._bucket_count(records_dir) == 1
+    monkeypatch.setattr(repositories, "BUCKET_BYTES", 1000)
+    assert repositories._bucket_count(records_dir) > 1
+
+
 def test_load_or_pick_saves_and_reuses(records_dir, tmp_path, monkeypatch):
     monkeypatch.setattr(
         repositories, "REPOSITORIES_FILE", tmp_path / "repositories.json"
