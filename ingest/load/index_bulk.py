@@ -94,7 +94,6 @@ def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("--layout", choices=LAYOUTS, required=True)
     p.add_argument("--tier", required=True)
-    p.add_argument("--bulk-dir", type=Path, help="default: data/<tier>/bulk")
     p.add_argument("--batch-docs", type=int, default=1000)
     p.add_argument(
         "--clients", type=int, default=8, help="batches sent at the same time"
@@ -107,7 +106,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.clients < 1:
         p.error("--clients must be at least 1")
 
-    bulk_dir = args.bulk_dir or tier_dir(args.tier, "bulk")
+    bulk_dir = tier_dir(args.tier, "bulk")
     files = sorted((bulk_dir / args.layout).glob("*.ndjson"))
     defs = index_definitions(args.layout, args.tier, args.shards, args.replicas)
     plan = [(index_name(args.layout, args.tier, f.stem), f) for f in files]

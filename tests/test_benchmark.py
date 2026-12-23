@@ -235,7 +235,7 @@ def test_q1_counts_issues_and_prs_per_month_in_window():
         pull_request=[
             {"repo_id": 10, "created_at": "2024-01-31T23:59:59Z"},
             {"repo_id": 10, "created_at": "2024-03-01T00:00:00Z"},
-            {"repo_id": 10, "created_at": "2025-05-01T00:00:00Z"},
+            {"repo_id": 10, "created_at": "2025-01-01T00:00:00Z"},
         ],
     )
     assert q1.reference(d, 10) == {

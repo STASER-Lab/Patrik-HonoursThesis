@@ -79,8 +79,7 @@ def main(argv: list[str] | None = None) -> int:
         help="comma-separated layouts to time (default: all). Each must be "
         "verified by check_answers",
     )
-    p.add_argument("--results", type=Path, default=RESULTS_DIR)
-    p.add_argument("--out", type=Path)
+    p.add_argument("--out", type=Path, required=True)
     p.add_argument("--warmup", type=int, default=20, help="latency warm-up runs")
     p.add_argument("--iterations", type=int, default=200, help="latency runs")
     p.add_argument("--clients", type=int, default=8, help="throughput clients")
@@ -96,7 +95,7 @@ def main(argv: list[str] | None = None) -> int:
     picks = saved_repos(args.tier)
     repos, sample = picks["repos"], picks["sample"]
     check, status = latest_check(
-        args.tier, {*repos.values(), *sample}, layouts, args.results
+        args.tier, {*repos.values(), *sample}, layouts, RESULTS_DIR
     )
     combos = combinations(repos, status, layouts, args.repetition)
     mix, left_out = common_mix(sample, status, layouts)
@@ -108,8 +107,6 @@ def main(argv: list[str] | None = None) -> int:
         if status[q, s, r] == "limit"
     )
 
-    out = args.out or Path(f"data/rally/params-{args.tier}-r{args.repetition}.json")
-    out.parent.mkdir(parents=True, exist_ok=True)
     order = rotated(layouts, args.repetition)
     track_params = {
         "tier": args.tier,
@@ -123,7 +120,7 @@ def main(argv: list[str] | None = None) -> int:
         "throughput_warmup": args.throughput_warmup,
         "throughput_time": args.throughput_time,
     }
-    out.write_text(json.dumps(track_params, indent=2))
+    args.out.write_text(json.dumps(track_params, indent=2))
     print(f"Verified by {check}")
     print(f"{len(combos)} combinations, layouts in order {order}")
     if limited:
@@ -131,7 +128,7 @@ def main(argv: list[str] | None = None) -> int:
     print(f"Throughput mix: {len(mix)} pairs that every layout passed")
     if left_out:
         print(f"Left out of the mix for every layout: {left_out}")
-    print(f"Saved {out}")
+    print(f"Saved {args.out}")
     return 0
 
 

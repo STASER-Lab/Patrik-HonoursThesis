@@ -219,8 +219,6 @@ def write_bulk(
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--tier", required=True)
-    p.add_argument("--records", type=Path, help="default: data/<tier>/records")
-    p.add_argument("--out", type=Path, help="default: data/<tier>/bulk")
     p.add_argument("--layout", choices=LAYOUTS + ("all",), default="all")
     p.add_argument(
         "--buckets",
@@ -238,8 +236,8 @@ def main(argv: list[str] | None = None) -> int:
         p.error("--buckets must be at least 1")
     if args.work and not args.work.is_dir():
         p.error(f"--work is not an existing folder: {args.work}")
-    records = args.records or tier_dir(args.tier, "records")
-    out = args.out or tier_dir(args.tier, "bulk")
+    records = tier_dir(args.tier, "records")
+    out = tier_dir(args.tier, "bulk")
     for s in LAYOUTS if args.layout == "all" else (args.layout,):
         summary = write_bulk(s, records, out, args.buckets, args.work)
         print(json.dumps(summary))

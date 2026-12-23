@@ -7,8 +7,7 @@ from datetime import datetime
 from ingest.load.mappings import index_name as index_name
 
 WINDOW_START = "2024-01-01T00:00:00Z"
-# 2024 plus early 2025: update replay adds January 2025 to a loaded tier
-WINDOW_END = "2025-05-01T00:00:00Z"
+WINDOW_END = "2025-01-01T00:00:00Z"  # queries only ever run on the 2024 data
 ESQL_LIMIT = 10_000  # esql.query.result_truncation_max_size default
 
 

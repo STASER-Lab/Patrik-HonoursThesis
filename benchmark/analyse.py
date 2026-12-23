@@ -274,54 +274,9 @@ def monitor_summary(monitors: dict[str, dict]) -> dict[str, dict]:
     return out
 
 
-# Finalists
-
-
-def _best(scores: dict[str, float], lower_is_better: bool) -> list[str]:
-    known = {s: v for s, v in scores.items() if v is not None}
-    return sorted(known, key=known.get, reverse=not lower_is_better)
-
-
-def _gap(scores: dict[str, float], ranked: list[str], lower_is_better: bool) -> float:
-    a, b = scores[ranked[0]], scores[ranked[1]]
-    return (b - a) / a if lower_is_better else (a - b) / a
-
-
-def finalists(read: dict[str, float], update: dict[str, float]) -> dict:
-    """Best read layout (lowest score) and best update layout (highest events/s).
-    If one layout wins both, the runner-up on the closer measure (smaller relative
-    gap to the winner) joins it."""
-    r, u = _best(read, True), _best(update, False)
-    if not r or not u:
-        return {
-            "read": r[0] if r else None,
-            "update": u[0] if u else None,
-            "finalists": [],
-            "note": "incomplete: needs latency and replay results",
-        }
-    if r[0] != u[0]:
-        return {"read": r[0], "update": u[0], "finalists": [r[0], u[0]]}
-    gaps = {
-        "read": _gap(read, r, True) if len(r) > 1 else None,
-        "update": _gap(update, u, False) if len(u) > 1 else None,
-    }
-    known = {k: g for k, g in gaps.items() if g is not None}
-    if not known:
-        return {"read": r[0], "update": u[0], "finalists": [r[0]], "gaps": gaps}
-    closer = min(known, key=known.get)
-    runner_up = (r if closer == "read" else u)[1]
-    return {
-        "read": r[0],
-        "update": u[0],
-        "finalists": [r[0], runner_up],
-        "runner_up_from": closer,
-        "gaps": {k: round(g, 3) if g is not None else None for k, g in gaps.items()},
-    }
-
-
 def ratio_to_best(scores: dict[str, float], lower_is_better: bool) -> dict:
-    """For the 10 GB -> 100 GB "closing the gap" judgement: each layout's distance
-    from the best, compared by hand across tiers"""
+    """Each layout's distance from the best (1 is the best). The finalists, and whether
+    a layout closes the gap from 10 GB to 100 GB, are read from it by hand"""
     known = {s: v for s, v in scores.items() if v}
     if not known:
         return {}
@@ -380,7 +335,6 @@ def summarise(c: dict, layouts: list[str]) -> tuple[dict, list[dict]]:
     out["monitors_failed_ignored"] = c["monitors_failed_ignored"]
     read = (out["latency"] or {}).get(f"score_{READ_PCT}", {})
     update = {s: v["events_per_s"]["median"] for s, v in out["replay"].items()}
-    out["finalists"] = finalists(read, update)
     out["ratio_to_best"] = {
         "read": ratio_to_best(read, True),
         "update": ratio_to_best(update, False),
@@ -492,24 +446,10 @@ def markdown(s: dict, tier: str) -> str:
             label = f"{activity.removeprefix('rally-').capitalize()}: {name}"
             row(label, [_f(per[x][k], 1) for x in L])
     out.append("")
-    f, ratio = s["finalists"], s["ratio_to_best"]
-    out += [
-        "## Finalists",
-        "",
-        f"- Best read: {f.get('read') or '–'}",
-        f"- Best update: {f.get('update') or '–'}",
-        f"- Finalists: {', '.join(f.get('finalists', [])) or '–'}",
-    ]
-    if "runner_up_from" in f:
-        out.append(
-            "- One layout won both; runner-up from the closer measure: "
-            f"{f['runner_up_from']} (gaps {f['gaps']})"
-        )
-    out += [
-        "- Ratio to best (for the 10 GB → 100 GB judgement): "
-        f"read {ratio['read']}, update {ratio['update']}",
-        "",
-    ]
+    out += ["## Distance from the best layout (1 is the best)", "", head, rule]
+    for name, ratios in s["ratio_to_best"].items():
+        row(name.capitalize(), [_f(ratios.get(x), 2) for x in L])
+    out.append("")
     flagged = ", ".join(k for k, v in s["monitor"].items() if v["client_may_limit"])
     out += [
         "## Runs",

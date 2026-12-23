@@ -32,6 +32,13 @@ def test_every_repetition_resets_first_and_replays_last():
     assert modules == one * 2
 
 
+def test_without_replay_the_indexes_are_reset_only_once():
+    steps = _steps(replay=False)
+    assert not [s for s in steps if "benchmark.replay.run" in s]
+    assert len([s for s in steps if "--replicas" in s]) == 3
+    assert len([s for s in steps if "race.sh" in s]) == 2 * 4
+
+
 def test_each_layouts_throughput_runs_and_is_monitored_alone():
     races = [s for s in _steps() if "--challenge=throughput" in s]
     for r, order in enumerate((("s1", "s2", "s3"), ("s2", "s3", "s1"))):
