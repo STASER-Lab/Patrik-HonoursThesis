@@ -3,9 +3,7 @@
 # until it runs them.
 set -euo pipefail
 
-NODES=4
-MEMORY=2Gi
-HEAP=1g
+NODES="" MEMORY="" HEAP=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --nodes) NODES=$2 ;;
@@ -15,6 +13,13 @@ while [ $# -gt 0 ]; do
   esac
   shift 2
 done
+# A default for one missing option would silently resize a running cluster
+if [ -z "$NODES$MEMORY$HEAP" ]; then
+  NODES=4 MEMORY=2Gi HEAP=1g
+elif [ -z "$NODES" ] || [ -z "$MEMORY" ] || [ -z "$HEAP" ]; then
+  echo "Give --nodes, --memory and --heap together, or none for 4 nodes, 2Gi and 1g" >&2
+  exit 2
+fi
 
 SSH_OPTS=(-o StrictHostKeyChecking=accept-new -o ConnectTimeout=10)
 
