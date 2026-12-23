@@ -15,7 +15,7 @@ Informal references for the tools, data and examples used in this documentation 
 | [Google BigQuery sandbox](https://docs.cloud.google.com/bigquery/docs/sandbox) | Profiling GH Archive and building the tier pool |
 | [CHAOSS metrics](https://chaoss.community/) | The basis of benchmark queries Q1 to Q7 |
 | [Elasticsearch](https://www.elastic.co/docs) | Storing and querying each layout |
-| [Elasticsearch shard sizing guidance](https://www.elastic.co/docs/deploy-manage/production-guidance/optimize-performance/size-shards) | The 10–50 GB per shard tested in RQ3 |
+| [Elasticsearch shard sizing guidance](https://www.elastic.co/docs/deploy-manage/production-guidance/optimize-performance/size-shards) | The 10–50 GB per shard that RQ3 compares with |
 | [start-local](https://github.com/elastic/start-local) | Running Elasticsearch locally in Docker |
 | [Rally](https://esrally.readthedocs.io/) | Benchmarking query speed |
 | [Elastic Cloud on Kubernetes (ECK)](https://www.elastic.co/docs/deploy-manage/deploy/cloud-on-k8s) | Running Elasticsearch on the cluster |
