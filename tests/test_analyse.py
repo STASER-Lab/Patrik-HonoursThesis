@@ -68,6 +68,27 @@ def test_too_few_iterations_for_p90_gives_no_score_instead_of_a_crash(tmp_path):
     assert "too few iterations" in analyse.markdown(summary, "t")
 
 
+def test_loads_compare_by_time_not_by_document_count():
+    def load(layout, docs):
+        index = {"seconds": 10 if layout == "s3" else 20}
+        totals = {"total_docs": docs, "total_source_mb": 100}
+        return {"layout": layout, "indexes": [index], **totals}
+
+    s = analyse.load_summary([load("s1", 1000), load("s3", 400)])
+    assert (s["s1"]["seconds"]["median"], s["s3"]["seconds"]["median"]) == (20, 10)
+    assert s["s1"]["docs_per_s"]["median"] > s["s3"]["docs_per_s"]["median"]
+
+
+def test_shard_balance_uses_the_largest_index():
+    def index(shards):
+        return {"merged": {"store_mb": sum(shards), "primary_shards_mb": shards}}
+
+    assert analyse.shard_balance({"a": index([1, 9]), "b": index([10, 30, 20])}) == 1.5
+    assert analyse.shard_balance({"a": index([40])}) == 1
+    # Results from before shard sizes were recorded
+    assert analyse.shard_balance({"a": {"merged": {"store_mb": 5}}}) is None
+
+
 def test_finalists_two_winners():
     f = analyse.finalists({"s1": 30, "s2": 10}, {"s1": 500, "s2": 300})
     assert f["finalists"] == ["s2", "s1"]

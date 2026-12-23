@@ -3,8 +3,10 @@ replay over several repetitions, then storage.
 
 Every result goes to one folder of its own, data/results/<tier>-<name>/, through
 HONS_RESULTS_DIR, so `benchmark.analyse` reads exactly this campaign. The first
-failing step stops the campaign and prints its command. Within each repetition the
-layouts are rotated, as in Rally's params, so no layout always goes first.
+failing step stops the campaign and prints its command. --resume continues it, on the
+same cluster only: results from before and after a change would be mixed. Within each
+repetition the layouts are rotated, as in Rally's params, so no layout always goes
+first.
 
 Every layout is reset once before the first repetition, so all repetitions measure
 the same kind of index (a clone) with the campaign's replica count.
@@ -15,6 +17,7 @@ indexes), then per layout: reset, replay, reset (so the next step starts from 20
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import shlex
 import subprocess
@@ -25,6 +28,7 @@ from benchmark.rally.params import rotated
 from ingest.load.mappings import LAYOUTS
 
 PY = [sys.executable, "-m"]
+PROGRESS = "campaign.json"
 
 
 def _monitored(label: str, command: list[str]) -> list[str]:
@@ -97,6 +101,34 @@ def plan(
     return steps
 
 
+def _save_progress(folder: Path, plan: list[str], done: int) -> None:
+    """The plan, how many steps are done, and the files they left in the folder"""
+    files = sorted(p.name for p in folder.iterdir() if p.is_file())
+    progress = {"done": done, "files": files, "plan": plan}
+    partial = folder / f"{PROGRESS}.part"
+    partial.write_text(json.dumps(progress, indent=2))
+    partial.replace(folder / PROGRESS)
+
+
+def _resume(folder: Path, steps: list[list[str]], plan: list[str]) -> int:
+    """How many steps to skip. Moves the files of the step that did not finish to
+    incomplete/, where the analysis does not read them."""
+    if not (folder / PROGRESS).exists():
+        sys.exit(f"{folder} has no {PROGRESS}: nothing to resume")
+    progress = json.loads((folder / PROGRESS).read_text())
+    if progress["plan"] != plan:
+        sys.exit("These options give another plan: resume with the original ones")
+    done = progress["done"]
+    if done == len(steps):
+        sys.exit("This campaign is already complete")
+    known = {*progress["files"], PROGRESS}
+    for p in [p for p in folder.iterdir() if p.is_file() and p.name not in known]:
+        (folder / "incomplete").mkdir(exist_ok=True)
+        p.replace(folder / "incomplete" / p.name)
+    # A replay that stopped midway has changed its indexes: go back to the reset before
+    return done - 1 if "benchmark.replay.run" in steps[done] else done
+
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("--tier", required=True)
@@ -125,6 +157,11 @@ def main(argv: list[str] | None = None) -> int:
         default="",
         help='extra benchmark.rally.params options, e.g. "--iterations 5"',
     )
+    p.add_argument(
+        "--resume",
+        action="store_true",
+        help="continue a stopped campaign: same options, same cluster",
+    )
     p.add_argument("--dry-run", action="store_true", help="print the plan only")
     args = p.parse_args(argv)
     if args.loads and not args.shards:
@@ -151,14 +188,22 @@ def main(argv: list[str] | None = None) -> int:
         for i, cmd in enumerate(steps, 1):
             print(f"{i:>3}  {shlex.join(cmd)}")
         return 0
-    if folder.exists() and any(folder.iterdir()):
-        sys.exit(f"{folder} already holds results: pick a new --name")
-    folder.mkdir(parents=True, exist_ok=True)
+    commands = [shlex.join(cmd).replace(sys.executable, "python") for cmd in steps]
+    if args.resume:
+        skip = _resume(folder, steps, commands)
+        print(f"Resuming at step {skip + 1}")
+    else:
+        if folder.exists() and any(folder.iterdir()):
+            sys.exit(f"{folder} already holds results: pick a new --name or --resume")
+        folder.mkdir(parents=True, exist_ok=True)
+        skip = 0
+        _save_progress(folder, commands, 0)
     env = {**os.environ, "HONS_RESULTS_DIR": str(folder)}
-    for i, cmd in enumerate(steps, 1):
+    for i, cmd in enumerate(steps[skip:], skip + 1):
         print(f"\n=== step {i}/{len(steps)}: {shlex.join(cmd)}", flush=True)
         if subprocess.run(cmd, env=env).returncode != 0:
             sys.exit(f"Step {i} failed: {shlex.join(cmd)}")
+        _save_progress(folder, commands, i)
     print(
         f"\nDone. Next: python -m benchmark.analyse {folder} --tier {args.tier} "
         f"--layouts {args.layouts}"

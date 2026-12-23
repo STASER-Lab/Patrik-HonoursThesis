@@ -15,14 +15,32 @@ from ingest.load.mappings import LAYOUTS, index_definitions
 
 
 def store_stats(es, indexes: list[str]) -> dict[str, dict]:
-    s = es.indices.stats(index=",".join(indexes), metric="store,docs,segments")
+    """Sizes of the segments that searches use, primaries only.
+
+    Right after a merge, the index's own store size (`disk_mb`) can still count the old
+    segments' files, so it is recorded only as a check."""
+    names = ",".join(indexes)
+    disk = es.indices.stats(index=names, metric="store")["indices"]
+    shards = es.indices.segments(index=names)["indices"]
     out = {}
     for name in indexes:
-        prim = s["indices"][name]["primaries"]
+        primaries = [
+            [g for g in copy["segments"].values() if g["search"]]
+            for _, copies in sorted(
+                shards[name]["shards"].items(), key=lambda kv: int(kv[0])
+            )
+            for copy in copies
+            if copy["routing"]["primary"]
+        ]
+        sizes = [sum(g["size_in_bytes"] for g in shard) for shard in primaries]
         out[name] = {
-            "store_mb": round(prim["store"]["size_in_bytes"] / 1e6, 1),
-            "segments": prim["segments"]["count"],
-            "lucene_docs": prim["docs"]["count"],
+            "store_mb": round(sum(sizes) / 1e6, 1),
+            "disk_mb": round(
+                disk[name]["primaries"]["store"]["size_in_bytes"] / 1e6, 1
+            ),
+            "segments": sum(len(shard) for shard in primaries),
+            "lucene_docs": sum(g["num_docs"] for shard in primaries for g in shard),
+            "primary_shards_mb": [round(size / 1e6, 1) for size in sizes],
         }
     return out
 

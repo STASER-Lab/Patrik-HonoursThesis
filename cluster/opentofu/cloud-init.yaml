@@ -12,17 +12,10 @@ write_files:
       vm.max_map_count = 262144
 
 
-# 3. OpenStack ephemeral disk formatting
-# WARNING: overwrite: true destroys existing filesystem data.
-fs_setup:
-  - label: data
-    device: ephemeral0
-    filesystem: ext4
-    overwrite: true
-
+# 3. Mount the local disk at /data. OpenStack has already formatted it as ext4.
+# install-k3s.sh stops if it is not mounted.
 mounts:
   - [ephemeral0, /data, ext4, "defaults,noatime,nofail", "0", "2"]
 
-# Mount ephemeral storage at /data
 runcmd:
   - sysctl --system

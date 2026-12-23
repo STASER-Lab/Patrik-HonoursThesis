@@ -16,6 +16,13 @@ DATA_NODES=$("${TOFU[@]}" output -json data_private_ips |
 # shellcheck disable=SC2029
 tooling() { ssh "${SSH_OPTS[@]}" "ubuntu@$TOOLING_PUBLIC" "$@"; }
 
+echo "==> Local disks are mounted"
+# Otherwise the data would go to the small system disk without any error
+tooling mountpoint /scratch
+for entry in $DATA_NODES; do
+  ssh "${SSH_OPTS[@]}" -J "ubuntu@$TOOLING_PUBLIC" "ubuntu@${entry#*=}" mountpoint /data
+done
+
 echo "==> k3s server on tooling ($TOOLING_PRIVATE)"
 tooling "curl -sfL https://get.k3s.io | sudo INSTALL_K3S_VERSION='$K3S_VERSION' sh -s - server \
   --node-ip '$TOOLING_PRIVATE' \
