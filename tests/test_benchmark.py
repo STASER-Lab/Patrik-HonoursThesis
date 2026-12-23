@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import pytest
 
 from benchmark import check_answers, measure_storage, monitor, repositories
-from benchmark.queries import contributors, q1, q2, q3, q4, q5, q6, q7
+from benchmark.queries import contributors, q1, q2, q3, q4, q5, q6, q7, q8
 from benchmark.queries.common import ESQL_LIMIT, EsqlRowLimit, esql_rows
 from benchmark.rally import params
 from ingest.load.mappings import LAYOUTS
@@ -113,7 +113,17 @@ def _repo(rid, extra_comments=0):
                 "created_at": "2024-01-01T12:00:00Z",
             }
         ]
-        * (1 + extra_comments),
+        * (1 + extra_comments)
+        + [
+            {
+                **base,
+                "parent_type": "pr",
+                "parent_key": f"{rid}/2",
+                "author_id": 2,
+                "created_at": "2024-01-02T05:00:00Z",
+                "body": "please test this",
+            }
+        ],
         "link": [
             {
                 "repo_id": rid,
@@ -140,16 +150,16 @@ def records_dir(tmp_path):
 
 
 def test_pick_repos_ranks_only_eligible(records_dir):
-    picks = repositories.pick_repos(records_dir)
-    assert picks["repos"] == {"small": 10, "median": 20, "largest": 30}
-    assert picks["eligible"] == 3
+    picks = repositories.pick_repos("dev", records_dir)
+    assert picks["repos"] == {"small": 10, "median": 20, "large": 30}
+    assert picks["eligible"] == 3 and picks["sample"] == [10, 20, 30]
 
 
 @pytest.mark.parametrize("buckets", [2, 7])
 def test_buckets_pick_the_same_repositories(records_dir, buckets):
     before = sorted(p.name for p in records_dir.iterdir())
-    one = repositories.pick_repos(records_dir, buckets=1)
-    assert repositories.pick_repos(records_dir, buckets=buckets) == one
+    one = repositories.pick_repos("dev", records_dir, buckets=1)
+    assert repositories.pick_repos("dev", records_dir, buckets) == one
     assert sorted(p.name for p in records_dir.iterdir()) == before
 
 
@@ -169,6 +179,30 @@ def test_load_or_pick_saves_and_reuses(records_dir, tmp_path, monkeypatch):
     assert repositories.load_or_pick("repositories", records_dir) == first
     with pytest.raises(ValueError):
         repositories.load_or_pick("repositories", records_dir, repick=True)
+
+
+def test_larger_tiers_ask_about_the_10gb_repositories_and_their_own_largest(
+    records_dir, tmp_path, monkeypatch
+):
+    monkeypatch.setattr(repositories, "REPOSITORIES_FILE", tmp_path / "saved.json")
+    with pytest.raises(SystemExit, match="10gb"):
+        repositories.load_or_pick("100gb", records_dir)
+    first = repositories.load_or_pick("10gb", records_dir)
+    # The same largest repository in both tiers is not timed twice
+    assert repositories.load_or_pick("1tb", records_dir) == first
+    bigger = [_repo(rid, n) for rid, n in ((10, 0), (20, 5), (30, 50), (50, 90))]
+    for entity in ("issue", "pull_request", "comment", "review", "link"):
+        _write(records_dir, entity, [r for repo in bigger for r in repo[entity]])
+    sizes = [{"repo_id": r, "events": r} for r in (10, 20, 30, 50)]
+    _write(records_dir, "repository", sizes)
+    picks = repositories.load_or_pick("100gb", records_dir)
+    assert picks["repos"] == {**first["repos"], "largest": 50}
+    assert picks["sample"] == first["sample"]
+
+
+def test_sampled_repositories_are_checked_too_and_each_only_once():
+    picks = {"repos": {"small": 1, "large": 3}, "sample": [1, 2]}
+    assert check_answers.to_check(picks) == [("small", 1), ("large", 3), ("sample", 2)]
 
 
 class FakeData:
@@ -270,6 +304,24 @@ def test_activity_ignores_bots_and_outside_window():
         ],
     )
     assert contributors.reference(d, 10) == {1: [1704067200]}
+
+
+def test_s3_activity_reads_every_page():
+    """Lost pages would change Q4 and Q5 only for the busiest repositories"""
+    data = {"own": [1, 2, 3], "comments": [4], "reviews": []}
+
+    def search(aggs, **kw):
+        out = {}
+        for k, agg in aggs.items():
+            human = agg["aggs"]["human"]
+            start = human["aggs"]["c"]["composite"].get("after", {"n": 0})["n"]
+            rows = [{"key": {"who": 7, "t": t * 1000}} for t in data[k][start:][:2]]
+            c = {"buckets": rows, "after_key": {"n": start + 2}}
+            out[k] = {"human": {"c": c}}
+        return {"aggregations": out}
+
+    es = SimpleNamespace(search=search)
+    assert contributors.nested(es, "dev", 10, page=2) == ({7: [1, 2, 3, 4]}, 2)
 
 
 def test_q4_labels_first_time_by_earlier_activity():
@@ -392,6 +444,48 @@ def test_q7_no_merged_prs():
     assert q7.reference(FakeData(), 10) == {"merged": 0, "closing": 0, "share": None}
 
 
+def test_q8_counts_human_prs_with_a_human_mention():
+    def comment(key, body, **kw):
+        return {**_pr_comment(key, 2, "2024-01-10T11:00:00Z", **kw), "body": body}
+
+    d = FakeData(
+        pull_request=[
+            {**PR, "pr_key": "10/1"},
+            {**PR, "pr_key": "10/2"},
+            {**PR, "pr_key": "10/3"},
+            {**PR, "pr_key": "10/4", "author_is_bot": True},
+            {**PR, "pr_key": "10/5", "created_at": "2023-12-01T00:00:00Z"},
+        ],
+        comment=[
+            comment("10/1", "Add a test"),
+            comment("10/1", "Test again"),
+            comment("10/2", "pytest failed"),
+            comment("10/2", None),
+            comment("10/3", "test passed", is_bot=True),
+            comment("10/4", "test"),
+            comment("10/5", "test"),
+            {**comment("10/6", "test"), "parent_type": "issue"},
+        ],
+    )
+    assert q8.reference(d, 10) == {"prs": 3, "mentioning": 1, "share": 0.3333}
+
+
+def test_q8_splits_words_as_elasticsearch_does():
+    """Expected values come from Lucene's StandardAnalyzer"""
+    for text in ("Test.", "test-case", "(test)", "1.test", "test:1", "数据test数据"):
+        assert q8.mentions(text), text
+    for text in (
+        "tests",
+        "unit_test",
+        "test2",
+        "test.py",
+        "a.test",
+        "test's",
+        "test를",
+    ):
+        assert not q8.mentions(text), text
+
+
 def _rows(repos, status="pass", layouts=LAYOUTS):
     return [
         {"query": q, "layout": s, "repo_id": r, "status": status}
@@ -411,7 +505,7 @@ def test_rally_uses_newest_complete_check(tmp_path):
     full.write_text(json.dumps({"results": _rows(repos)}))
     partial = tmp_path / "check-dev-20260102-000000.json"
     partial.write_text(json.dumps({"results": _rows(repos)[:3]}))
-    assert params.latest_check("dev", repos, LAYOUTS, tmp_path)[0] == full
+    assert params.latest_check("dev", [1, 2], LAYOUTS, tmp_path)[0] == full
 
 
 def test_rally_check_covers_only_the_timed_layouts(tmp_path):
@@ -421,8 +515,8 @@ def test_rally_check_covers_only_the_timed_layouts(tmp_path):
     all_four.write_text(json.dumps({"results": _rows(repos)}))
     subset = tmp_path / "check-dev-20260102-000000.json"
     subset.write_text(json.dumps({"results": _rows(repos, layouts=without_s3)}))
-    assert params.latest_check("dev", repos, without_s3, tmp_path)[0] == subset
-    assert params.latest_check("dev", repos, LAYOUTS, tmp_path)[0] == all_four
+    assert params.latest_check("dev", [1], without_s3, tmp_path)[0] == subset
+    assert params.latest_check("dev", [1], LAYOUTS, tmp_path)[0] == all_four
 
 
 def test_rally_interleaves_layouts_and_skips_limit():
@@ -431,7 +525,7 @@ def test_rally_interleaves_layouts_and_skips_limit():
     combos = params.combinations({"small": 1}, status, LAYOUTS, repetition=1)
     assert [c["layout"] for c in combos[:3]] == ["s2", "s3", "s1"]
     assert ("q1", "s4") not in {(c["query"], c["layout"]) for c in combos}
-    assert len(combos) == 7 * 4 - 1
+    assert len(combos) == 8 * 4 - 1
 
 
 def test_rally_refuses_unverified_answers():
@@ -448,7 +542,7 @@ def test_rally_times_only_the_selected_layouts():
     combos = params.combinations({"small": 1}, status, without_s3, repetition=1)
     assert {c["layout"] for c in combos} == set(without_s3)
     assert [c["layout"] for c in combos[:3]] == ["s2", "s4", "s1"]
-    assert len(combos) == 7 * 3
+    assert len(combos) == 8 * 3
 
 
 def test_rally_rejects_unknown_layouts():
@@ -460,24 +554,21 @@ def test_rally_mix_holds_only_pairs_every_timed_layout_passed():
     repos = {"small": 1, "largest": 2}
     status = _status(_rows(repos))
     status[("q1", "s4", 2)] = "limit"
-    combos = params.combinations(repos, status, LAYOUTS, repetition=1)
-    mix, left_out = params.common_mix(combos, LAYOUTS)
-    assert len(mix) == 7 * 2 - 1
+    mix, left_out = params.common_mix([1, 2], status, LAYOUTS)
+    assert len(mix) == 8 * 2 - 1
     assert {"query": "q1", "repo_id": 2} not in mix
     assert left_out == [("q1", 2)]
     # Without S4 in the comparison, its limit no longer matters
     without_s4 = ("s1", "s2", "s3")
-    combos = params.combinations(repos, status, without_s4, repetition=0)
-    mix, left_out = params.common_mix(combos, without_s4)
-    assert len(mix) == 7 * 2 and not left_out
+    mix, left_out = params.common_mix([1, 2], status, without_s4)
+    assert len(mix) == 8 * 2 and not left_out
 
 
 def test_rally_refuses_an_empty_mix():
     status = {k: "pass" for k in _status(_rows({"small": 1}))}
     status |= {k: "limit" for k in status if k[1] == "s4"}
-    combos = params.combinations({"small": 1}, status, LAYOUTS, repetition=0)
     with pytest.raises(SystemExit):
-        params.common_mix(combos, LAYOUTS)
+        params.common_mix([1], status, LAYOUTS)
 
 
 def test_rally_track_sends_every_layout_the_same_mix():

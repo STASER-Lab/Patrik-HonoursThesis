@@ -99,7 +99,7 @@ python -m ingest.transform.build_records data/raw --tier dev
 | `--buckets N` | Fold N repository buckets one at a time to bound memory. 1 (the default) is fine for a day of data. Start around 16 for 100 GB and 128 for 1 TB, and measure. |
 | `--work DIR` | Put the temporary bucket files in `DIR`, for example a fast local disk. Defaults to the output folder. `build_bulk` and `derive` take it too. |
 
-The command prints and saves `data/<tier>/records/summary.json`: events read, rejected (and why), forks dropped, records written per entity, links found, and the share of records written by bots.
+The command prints and saves `data/<tier>/records/summary.json`: events read, rejected (and why), the raw size of the events kept, forks dropped, records written per entity, links found, and the share of records written by bots.
 
 **Load.** Build the bulk files for every layout, then load one layout at a time:
 
@@ -126,9 +126,9 @@ Check that every layout gives the right answers:
 python -m benchmark.check_answers --tier dev --env-file elastic-start-local/.env
 ```
 
-The first run for a tier picks the repositories to ask about and saves them in `benchmark/repositories.json`. Later runs reuse them. Use `--repick` after the tier's records change. `--queries`, `--layouts` and `--repos` narrow a run, for example `--queries q2,q4 --layouts s4`. Each result is PASS, FAIL or LIMIT, and the run fails only on FAIL. The full results go to `data/results/check-<tier>-<time>.json`.
+The first run for a tier picks the repositories to ask about and saves them in `benchmark/repositories.json`. Later runs reuse them. The 100 GB and 1 TB tiers ask about the 10 GB tier's repositories, so run it on the 10 GB tier first. Use `--repick` after the tier's records change. `--queries`, `--layouts` and `--repos` narrow a run, for example `--queries q2,q4 --layouts s4`. Each result is PASS, FAIL or LIMIT, and the run fails only on FAIL. Passes on the 100 sampled repositories are counted but not printed. The full results go to `data/results/check-<tier>-<time>.json`.
 
-Measure storage last, because it force-merges the indexes:
+Measure storage, which also force-merges the indexes. A campaign does this right after loading:
 
 ```bash
 python -m benchmark.measure_storage --tier dev --env-file elastic-start-local/.env
@@ -142,7 +142,7 @@ The experiments answer three research questions:
 
 | RQ | Question | Answered by |
 |---|---|---|
-| RQ1 Capability | How can repository data be modelled in Elasticsearch, and which kinds of queries does each layout support? | Capability ratings for the seven queries |
+| RQ1 Capability | How can repository data be modelled in Elasticsearch, and which kinds of queries does each layout support? | Capability ratings for the eight queries |
 | RQ2 Cost | What does each layout cost in speed and storage, and how do the costs scale as data grows and changes? | Load, storage, query and update benchmarks across three tiers |
 | RQ3 Configuration | How should shards, replicas and nodes be configured for this data, and where does Elastic's standard guidance hold or break down? | Configuration benchmarks on the best layout |
 
@@ -157,7 +157,17 @@ The experiments answer three research questions:
 | Update replay | 2 | S1–S4 | S1–S4 | Finalists |
 | Cluster configuration | 3 | | | Best read layout |
 
-Finalists are the best layout for reading (lowest median p90 latency across the seven queries) and the best for updating (highest update throughput). If one layout wins both, the runner-up on the closer measure joins it. A layout that was cut still goes to 1 TB if it was closing the gap from 10 GB to 100 GB.
+Finalists are the best layout for reading and the best for updating (highest update throughput). For reading, each layout's p90 latency is divided by the fastest layout's for every pair of query and repository, and the lowest geometric mean of these ratios wins. This way every pair counts equally, whether it takes milliseconds or seconds. If one layout wins both, the runner-up on the closer measure joins it. A layout that was cut still goes to 1 TB if it was closing the gap from 10 GB to 100 GB.
+
+**Capability ratings** say how much work a layout leaves to the researcher. `check_answers` records the number of requests, and the rating is read from the query itself:
+
+| Rating | Meaning |
+|---|---|
+| Direct | One request, and Elasticsearch does all the joining and filtering |
+| Workaround | Several requests, or joining or filtering in Python |
+| Not supported | No exact answer, for example beyond the ES\|QL row limit |
+
+Copied fields (S2) do not count as a workaround: their cost is measured by the storage and update tests.
 
 **Update replay** applies January to April 2025 events, in time order, to a loaded 2024 index. It shows what a change costs in each layout: one document in S1 and S4, a document plus every copy in S2, and a whole pull request in S3. Each repetition starts from the same 2024 index: an untouched, write-blocked copy is kept, and the replay runs on a fresh clone of it.
 
@@ -169,7 +179,7 @@ Finalists are the best layout for reading (lowest median p90 latency across the 
 |---|---|---|---|
 | Correctness | pass, fail or limit per query and layout | `check_answers` | 1 |
 | Ingestion throughput | docs/s and MB/s | `index_bulk` | 2, 3 |
-| Storage | index size ÷ raw size, merged | `measure_storage` | 2 |
+| Storage | index size ÷ size of the raw events behind it, merged | `measure_storage` | 2 |
 | Query latency | p50, p90 and p99 in ms | Rally | 2, 3 |
 | Query throughput | queries/s at a fixed number of clients | Rally | 2, 3 |
 | Update throughput | events/s | Replay runner | 2 |

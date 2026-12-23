@@ -92,13 +92,20 @@ def run(
     start = time.perf_counter()
     out.mkdir(parents=True, exist_ok=True)
     records, links, authored, forks = Counter(), Counter(), Counter(), Counter()
+    raw: Counter[int] = Counter()  # each repository's event bytes
+    raw_kept = 0
     people: dict[int, tuple] = {}
     with tempfile.TemporaryDirectory(prefix="buckets-", dir=work or out) as tmp:
         paths = [Path(tmp) / f"{i}.ndjson.gz" for i in range(buckets)]
-        spill = [gzip.open(p, "wt", compresslevel=1) for p in paths]
+        spill = [gzip.open(p, "wb", compresslevel=1) for p in paths]
         try:
             for ev in accepted(files, keep, screen, validate, counts):
-                spill[ev["repo"]["id"] % buckets].write(json.dumps(ev) + "\n")
+                # GH Archive's own format, so its length is the event's raw size
+                text = json.dumps(ev, separators=(",", ":"), ensure_ascii=False)
+                line = text.encode("utf-8", "surrogatepass")
+                repo_id = ev["repo"]["id"]
+                raw[repo_id] += len(line)
+                spill[repo_id % buckets].write(line + b"\n")
         finally:
             for f in spill:
                 f.close()
@@ -106,12 +113,14 @@ def run(
         outputs = {e: open(out / f"{e}.ndjson", "w") for e in ENTITIES if e != "person"}
         try:
             for path in paths:
-                with gzip.open(path, "rt") as f:
+                with gzip.open(path, "rb") as f:
                     folder, bucket_links, bucket_forks = fold(map(json.loads, f))
                 path.unlink()
                 links.update(bucket_links)
                 forks.update(bucket_forks)
                 authored.update(_authored(folder))
+                # Forks are gone from the folder by now
+                raw_kept += sum(raw[r] for r in folder.records["repository"])
                 for entity, f in outputs.items():
                     for rec in folder.records[entity].values():
                         f.write(json.dumps(rec, ensure_ascii=False) + "\n")
@@ -138,6 +147,7 @@ def run(
         "events_outside_repo_list": counts["outside_repo_list"],
         "events_rejected": dict(validate.rejected),
         "events_accepted": validate.accepted,
+        "raw_mb": round(raw_kept / 1e6, 1),
         "forks_dropped": {"repos": forks["repos"], "events": forks["events"]},
         "records": {e: records[e] for e in ENTITIES},
         "links": dict(links),

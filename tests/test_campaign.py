@@ -19,27 +19,25 @@ def _module(step):
     return step.split(" -m ")[-1].split()[0]
 
 
-def test_reads_run_on_2024_and_every_replay_is_reset_before_and_after():
+def test_every_repetition_resets_first_and_replays_last():
+    """Rally must only read untouched 2024 indexes, and a replay changes them"""
     steps = _steps()
-    for r in (0, 1):
-        rally = [
-            i
-            for i, s in enumerate(steps)
-            if f"rally-latency-r{r}" in s or f"rally-throughput-r{r}" in s
-        ]
-        replays = [
-            i
-            for i, s in enumerate(steps)
-            if "--label replay-" in s
-            and s.split("--label ")[1].split()[0].endswith(f"-r{r}")
-        ]
-        assert len(rally) == 2 and len(replays) == 3
-        assert max(rally) < min(replays), "Rally must read before any replay"
-    for i, s in enumerate(steps):
-        if "benchmark.replay.run" in s:
-            layout = s.split("--layout ")[1].split()[0]
-            reset = f"benchmark.replay.reset --layout {layout} --tier t --replicas 0"
-            assert steps[i - 1] == reset and steps[i + 1] == reset
+    first = next(i for i, s in enumerate(steps) if "--replicas" in s)
+    modules = [_module(s) if "race.sh" not in s else "rally" for s in steps[first:]]
+    check = modules.index("benchmark.check_answers")
+    assert check == 3, "Answers are checked on the clones that are timed"
+    del modules[check]
+    one = ["benchmark.replay.reset"] * 3 + ["benchmark.rally.params"]
+    one += ["rally"] * 4 + ["benchmark.replay.run"] * 3
+    assert modules == one * 2
+
+
+def test_each_layouts_throughput_runs_and_is_monitored_alone():
+    races = [s for s in _steps() if "--challenge=throughput" in s]
+    for r, order in enumerate((("s1", "s2", "s3"), ("s2", "s3", "s1"))):
+        for s, race in zip(order, races[3 * r :], strict=False):
+            assert f"--label rally-throughput-{s}-r{r} " in race
+            assert race.endswith(f"--include-tasks=mix-{s}")
 
 
 def test_layouts_rotate_between_repetitions():
@@ -67,13 +65,15 @@ def test_every_measurement_uses_the_campaigns_replica_count():
         assert reset in before_rally
 
 
-def test_loads_come_first_and_storage_last():
+def test_indexes_are_merged_after_the_loads_and_before_they_are_copied():
     steps = _steps(loads=1, shards=4)
     assert all(_module(s) == "ingest.load.index_bulk" for s in steps[:3])
     assert all("--shards 4" in s and "--recreate" in s for s in steps[:3])
     assert all("--clients 8" in s for s in steps[:3])
-    assert _module(steps[3]) == "benchmark.check_answers"
-    assert _module(steps[-1]) == "benchmark.measure_storage"
+    assert _module(steps[3]) == "benchmark.measure_storage"
+    assert all("--prepare" in s for s in steps[4:7])
+    # Existing base- copies: the indexes may be replayed ones, so they are not measured
+    assert not [s for s in _steps(prepare=False) if "measure_storage" in s]
 
 
 def test_a_campaign_on_some_layouts_never_asks_for_the_others(
@@ -88,7 +88,7 @@ def test_a_campaign_on_some_layouts_never_asks_for_the_others(
     )
     argv = ["--tier", "t", "--name", "x", "--layouts", "s1,s4", "--repetitions", "1"]
     assert campaign.main([*argv, "--loads", "1", "--shards", "4"]) == 0
-    assert ran[-1].endswith("measure_storage --tier t --layouts s1,s4")
+    assert any(c.endswith("measure_storage --tier t --layouts s1,s4") for c in ran)
     assert not [c for c in ran if "s2" in c or "s3" in c or "--layout all" in c]
     assert "benchmark.analyse data/results/t-x --tier t --layouts s1,s4" in (
         capsys.readouterr().out
@@ -142,7 +142,7 @@ def stopped(tmp_path, monkeypatch):
 
 
 def test_resume_repeats_only_the_step_that_failed(stopped):
-    first, second, folder = stopped("rally-throughput-r0")
+    first, second, folder = stopped("--label rally-throughput-s1-r0")
     assert second[0] == first[-1]
     whole = [" ".join(c) for c in campaign.plan("t", folder, ("s1", "s2"), 1)]
     paths = [c.replace(f"{folder}", "data/results/t-x") for c in whole]
@@ -160,7 +160,7 @@ def test_resume_resets_the_indexes_a_stopped_replay_changed(stopped):
 
 def test_resume_refuses_other_options(stopped):
     with pytest.raises(SystemExit, match="another plan"):
-        stopped("rally-throughput-r0", extra=["--replicas", "1"])
+        stopped("--label rally-throughput-s1-r0", extra=["--replicas", "1"])
 
 
 def test_loads_refuse_to_keep_older_base_copies(capsys):

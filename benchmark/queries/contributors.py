@@ -11,7 +11,6 @@ from .common import (
     in_window,
     index_name,
     parse_time,
-    search_all,
     window_filter,
 )
 
@@ -80,30 +79,60 @@ def flat_indexes(es, layout: str, tier: str, repo_id: int):
     return _finish(times), requests
 
 
-def nested(es, tier: str, repo_id: int):
-    """For S3, where comments and reviews are nested in their parent"""
+def nested(es, tier: str, repo_id: int, page: int = 1000):
+    """For S3, where comments and reviews are nested in their parent. One request
+    aggregates all three, and is repeated only for those with more pages."""
+    fields = {"own": "created_at", "comments": "created_at", "reviews": "submitted_at"}
     times: dict = defaultdict(set)
     requests = 0
-    children_spec = (("comments", "created_at"), ("reviews", "submitted_at"))
-    for entity, key, children in (
-        ("issue", "issue_key", children_spec[:1]),
-        ("pull_request", "pr_key", children_spec),
-    ):
-        fields = [key, "author_id", "author_is_bot", "created_at"]
-        for c, tf in children:
-            fields += [f"{c}.author_id", f"{c}.author_is_bot", f"{c}.{tf}"]
-        hits, n = search_all(
-            es,
-            index_name("s3", tier, entity),
-            {"term": {"repo_id": repo_id}},
-            fields,
-            key,
+    after: dict = dict.fromkeys(fields)
+    while after:
+        resp = es.search(
+            index=",".join(
+                index_name("s3", tier, e) for e in ("issue", "pull_request")
+            ),
+            size=0,
+            query={"term": {"repo_id": repo_id}},
+            aggs={k: _nested_agg(k, fields[k], after[k], page) for k in after},
         )
-        requests += n
-        for h in hits:
-            doc = h["_source"]
-            _add(times, doc)
-            for c, tf in children:
-                for child in doc.get(c, ()):
-                    _add(times, child, tf)
+        requests += 1
+        more = {}
+        for k in after:
+            found = resp["aggregations"][k]["human"]["c"]
+            for b in found["buckets"]:
+                times[b["key"]["who"]].add(epoch(b["key"]["t"]))
+            if len(found["buckets"]) == page:
+                more[k] = found["after_key"]
+        after = more
     return _finish(times), requests
+
+
+def _nested_agg(path: str, field: str, after: dict | None, page: int) -> dict:
+    """Each human's activity times in the issues and PRs themselves ("own") or in the
+    children nested under `path`"""
+    prefix = "" if path == "own" else f"{path}."
+    composite = {
+        "size": page,
+        "sources": [
+            {"who": {"terms": {"field": f"{prefix}author_id"}}},
+            {"t": {"terms": {"field": f"{prefix}{field}"}}},
+        ],
+    }
+    if after:
+        composite["after"] = after
+    human = {
+        "filter": {
+            "bool": {
+                "filter": [
+                    {"term": {f"{prefix}author_is_bot": False}},
+                    window_filter(f"{prefix}{field}"),
+                ]
+            }
+        },
+        "aggs": {"c": {"composite": composite}},
+    }
+    # Both kinds hold {"human": ...}: every document matches, or its nested children
+    scope = (
+        {"filter": {"match_all": {}}} if path == "own" else {"nested": {"path": path}}
+    )
+    return scope | {"aggs": {"human": human}}

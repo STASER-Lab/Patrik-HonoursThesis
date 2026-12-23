@@ -85,7 +85,7 @@ Once the layouts are loaded into Elasticsearch, the benchmark component evaluate
 
 ### Queries
 
-The benchmark revolves around seven queries based on CHAOSS metrics, defined in `benchmark/queries/`. Each one asks about a single repository, and PR stands for pull request:
+The benchmark revolves around eight queries, defined in `benchmark/queries/`. Each one asks about a single repository, and PR stands for pull request. Q1 to Q7 are based on CHAOSS metrics, and Q8 adds full-text search:
 
 1. **Q1:** issues and PRs opened per month in a repository (single-entity baseline)
 
@@ -106,7 +106,10 @@ The benchmark revolves around seven queries based on CHAOSS metrics, defined in 
 
 7. **Q7:** share of human PRs merged in the window whose body closes at least one issue
 
-Together they cover four kinds of access: a single entity (Q1), one hop from a parent to its children (Q2, Q3), a person's history (Q4, Q5), and links between entities (Q6, Q7).
+8. **Q8:** share of human PRs opened in the window with a human comment mentioning "test"
+    - A mention is the whole word, as Elasticsearch's default analyzer splits text: "Test" counts, "pytest" and "test.py" do not.
+
+Together they cover five kinds of access: a single entity (Q1), one hop from a parent to its children (Q2, Q3), a person's history (Q4, Q5), links between entities (Q6, Q7), and full-text search in the children (Q8). Titles and bodies are most of the stored data, so without Q8 the benchmark would pay for indexing text that no query searches.
 
 Each query has a Python reference that computes the answer straight from the records, plus one implementation per layout using the Elasticsearch Query DSL or ES\|QL. Every layout must return exactly the reference answer. `common.py` holds helpers shared by several queries, such as the query window (2024 plus January to April 2025) and pagination. `contributors.py` collects each person's activity times in a repository, which the first-time contributor queries build on.
 
@@ -114,9 +117,9 @@ Each query has a Python reference that computes the answer straight from the rec
 
 `check_answers.py` runs every query on every layout and checks each answer against its Python reference. Each result is a pass, a fail, or a limit: by default, ES\|QL returns at most 10,000 rows, so on large repositories S4 cannot answer some queries exactly. That is recorded as a limit of the layout rather than an error. Results are saved so checks can be inspected in more detail.
 
-`repositories.py` chooses the repositories the queries ask about: for each tier, the small, median and largest repository (by events) for which every query has a non-trivial answer. The choice is saved in `repositories.json`, which sits beside it, so every run, and anyone reproducing this work, asks about the same repositories.
+`repositories.py` chooses the repositories the queries ask about, among those for which every query has a non-trivial answer. Latency is measured on the small, median and large repository (by events) of the 10 GB tier, and throughput on 100 random ones from it. Every tier holds these repositories, so the larger tiers ask about the same ones: a change in speed then comes from the growing data, not from asking about another repository. The 100 GB and 1 TB tiers also ask about their own largest repository, to show the effect of a repository's size. The choice is saved in `repositories.json`, which sits beside it, so every run, and anyone reproducing this work, asks about the same repositories.
 
-`measure_storage.py` measures each layout's storage footprint. Interestingly, even once indexing is complete, Elasticsearch keeps merging index segments in the background, so the size right after loading depends on timing. The tool records that size, then force-merges each index to a single segment and measures again. Only the merged size is comparable between layouts and runs. Merging rewrites the indexes, so this runs last.
+`measure_storage.py` measures each layout's storage footprint. Interestingly, even once indexing is complete, Elasticsearch keeps merging index segments in the background, so the size right after loading depends on timing. The tool records that size, then force-merges each index to a single segment and measures again. Only the merged size is comparable between layouts and runs. A campaign merges right after loading, and queries and updates then start from the merged indexes. The number of segments a load leaves is partly chance, and it affects query speed, so this keeps the comparison fair. A live index, which keeps receiving writes, is less tidy than this.
 
 ### Rally (Under construction)
 
