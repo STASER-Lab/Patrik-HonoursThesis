@@ -311,7 +311,8 @@ def test_buckets_give_the_same_writes_and_summary(tmp_path, buckets):
 
 def test_work_folder_is_used_and_its_other_files_are_kept(tmp_path, monkeypatch):
     y24, window = two_repos()
-    raw24, raw25, rec = tmp_path / "raw24", tmp_path / "raw25", tmp_path / "rec"
+    monkeypatch.chdir(tmp_path)
+    raw24, raw25 = tmp_path / "raw24", tmp_path / "raw25"
     raw24.mkdir()
     raw25.mkdir()
     _write_hour(raw24 / "2024-01-10-10.json.gz", y24)
@@ -328,12 +329,9 @@ def test_work_folder_is_used_and_its_other_files_are_kept(tmp_path, monkeypatch)
     )
 
     common = ["--tier", "t", "--buckets", "2", "--work", str(work)]
-    records_cli.main([str(raw24), "--out", str(rec), *common])
-    bulk = str(tmp_path / "bulk")
-    build_bulk.main(["--records", str(rec), "--out", bulk, "--layout", "s3", *common])
-    derive.main(
-        [str(raw25), "--records", str(rec), "--out", str(tmp_path / "rep"), *common]
-    )
+    records_cli.main([str(raw24), *common])
+    build_bulk.main(["--layout", "s3", *common])
+    derive.main([str(raw25), *common])
 
     assert used == [work] * 3
     assert [p.name for p in work.iterdir()] == ["other"]
@@ -472,7 +470,8 @@ def test_batches_count_events_with_no_writes(tmp_path):
 
 
 def test_run_sends_batches_then_one_refresh_and_restores_refresh(tmp_path, monkeypatch):
-    out = tmp_path / "replay" / "s1"
+    monkeypatch.chdir(tmp_path)
+    out = tmp_path / "data/t/replay/s1"
     out.mkdir(parents=True)
     _writes_file(out / "writes.ndjson", [1, 0, 2, 0, 0])
     summary = {
@@ -489,17 +488,7 @@ def test_run_sends_batches_then_one_refresh_and_restores_refresh(tmp_path, monke
     monkeypatch.setattr(run, "client", lambda env_file: es)
     saved = {}
     monkeypatch.setattr(run, "save_result", lambda n, es, d: saved.update(d) or "x")
-    argv = [
-        "--layout",
-        "s1",
-        "--tier",
-        "t",
-        "--writes",
-        str(tmp_path / "replay"),
-        "--batch-events",
-        "2",
-    ]
-    assert run.main(argv) == 0
+    assert run.main(["--layout", "s1", "--tier", "t", "--batch-events", "2"]) == 0
     steps = [n for n, _ in es.calls]
     assert steps == ["bulk", "bulk", "refresh", "put_settings"]  # empty batch skipped
     assert es.calls[-1][1]["settings"] == {"index": {"refresh_interval": None}}

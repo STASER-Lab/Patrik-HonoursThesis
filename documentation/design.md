@@ -111,7 +111,7 @@ The benchmark revolves around eight queries, defined in `benchmark/queries/`. Ea
 
 Together they cover five kinds of access: a single entity (Q1), one hop from a parent to its children (Q2, Q3), a person's history (Q4, Q5), links between entities (Q6, Q7), and full-text search in the children (Q8). Titles and bodies are most of the stored data, so without Q8 the benchmark would pay for indexing text that no query searches.
 
-Each query has a Python reference that computes the answer straight from the records, plus one implementation per layout using the Elasticsearch Query DSL or ES\|QL. Every layout must return exactly the reference answer. `common.py` holds helpers shared by several queries, such as the query window (2024 plus January to April 2025) and pagination. `contributors.py` collects each person's activity times in a repository, which the first-time contributor queries build on.
+Each query has a Python reference that computes the answer straight from the records, plus one implementation per layout using the Elasticsearch Query DSL or ES\|QL. Every layout must return exactly the reference answer. `common.py` holds helpers shared by several queries, such as the query window (2024) and pagination. `contributors.py` collects each person's activity times in a repository, which the first-time contributor queries build on.
 
 ### Tools
 

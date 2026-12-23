@@ -81,11 +81,10 @@ def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("pool", type=Path, help="CSV from ingest/profile/tier_pool_2024.sql")
     p.add_argument("--out", type=Path, default=Path("ingest/select"))
-    p.add_argument("--seed", type=int, default=SEED)
     args = p.parse_args(argv)
 
     pool = read_pool(args.pool)
-    tiers = build(pool, TIERS, args.seed)
+    tiers = build(pool, TIERS)
     args.out.mkdir(parents=True, exist_ok=True)
     summary = {
         "pool": {
@@ -93,7 +92,7 @@ def main(argv: list[str] | None = None) -> int:
             "sha256": hashlib.sha256(args.pool.read_bytes()).hexdigest(),
             **describe(list(pool.values())),
         },
-        "seed": args.seed,
+        "seed": SEED,
         "cap": CAP,
         "tiers": {},
     }

@@ -157,7 +157,7 @@ The experiments answer three research questions:
 | Update replay | 2 | S1–S4 | S1–S4 | Finalists |
 | Cluster configuration | 3 | | | Best read layout |
 
-Finalists are the best layout for reading and the best for updating (highest update throughput). For reading, each layout's p90 latency is divided by the fastest layout's for every pair of query and repository, and the lowest geometric mean of these ratios wins. This way every pair counts equally, whether it takes milliseconds or seconds. If one layout wins both, the runner-up on the closer measure joins it. A layout that was cut still goes to 1 TB if it was closing the gap from 10 GB to 100 GB.
+Finalists are the best layout for reading and the best for updating (highest update throughput). For reading, each layout's p90 latency is divided by the fastest layout's for every pair of query and repository, and the lowest geometric mean of these ratios wins. This way every pair counts equally, whether it takes milliseconds or seconds. The analysis prints each layout's distance from the best on both measures (1 is the best). If one layout wins both, the runner-up with the smallest distance on either measure joins it. A layout that was cut still goes to 1 TB if it was closing the gap from 10 GB to 100 GB.
 
 **Capability ratings** say how much work a layout leaves to the researcher. `check_answers` records the number of requests, and the rating is read from the query itself:
 

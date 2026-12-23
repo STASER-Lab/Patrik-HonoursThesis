@@ -68,7 +68,6 @@ def to_check(picks: dict) -> list[tuple[str, int]]:
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--tier", required=True)
-    p.add_argument("--records", type=Path, help="default: data/<tier>/records")
     p.add_argument("--queries", default=",".join(QUERIES))
     p.add_argument(
         "--repos",
@@ -83,7 +82,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--env-file", type=Path)
     args = p.parse_args(argv)
 
-    records = args.records or tier_dir(args.tier, "records")
+    records = tier_dir(args.tier, "records")
     if args.repos == "auto":
         picks = load_or_pick(args.tier, records, args.repick)
     else:

@@ -98,17 +98,20 @@ def compare(layout: str, base_dir: Path, combined_dir: Path, writes: Path, tier:
 
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    p.add_argument("--base", type=Path, help="default: data/<tier>/records")
-    p.add_argument("--combined", type=Path, required=True)
-    p.add_argument("--writes", type=Path, help="default: data/<tier>/replay")
+    p.add_argument(
+        "--combined",
+        required=True,
+        help="the tier whose records were built from the 2024 and the window hours",
+    )
     p.add_argument("--tier", required=True)
     p.add_argument("--layout", choices=LAYOUTS + ("all",), default="all")
     args = p.parse_args(argv)
-    base = args.base or tier_dir(args.tier, "records")
-    writes = args.writes or tier_dir(args.tier, "replay")
+    base = tier_dir(args.tier, "records")
+    writes = tier_dir(args.tier, "replay")
+    combined = tier_dir(args.combined, "records")
     ok = True
     for s in LAYOUTS if args.layout == "all" else (args.layout,):
-        r = compare(s, base, args.combined, writes / s / "writes.ndjson", args.tier)
+        r = compare(s, base, combined, writes / s / "writes.ndjson", args.tier)
         print(json.dumps(r, default=str))
         ok &= r["ok"]
     return 0 if ok else 1

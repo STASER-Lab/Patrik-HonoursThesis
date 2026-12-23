@@ -48,10 +48,8 @@ def store_stats(es, indexes: list[str]) -> dict[str, dict]:
     return out
 
 
-def measure(es, indexes: list[str], force_merge: bool = True) -> dict[str, dict]:
+def measure(es, indexes: list[str]) -> dict[str, dict]:
     before = store_stats(es, indexes)
-    if not force_merge:
-        return {n: {"as_loaded": before[n]} for n in indexes}
     es.options(request_timeout=3600).indices.forcemerge(
         index=",".join(indexes), max_num_segments=1, wait_for_completion=True
     )
@@ -65,26 +63,24 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--layouts", default=",".join(LAYOUTS))
     p.add_argument("--tier", required=True)
     p.add_argument("--env-file", type=Path)
-    p.add_argument("--no-force-merge", action="store_true")
     args = p.parse_args(argv)
 
     es = client(args.env_file)
-    key = "as_loaded" if args.no_force_merge else "merged"
     # The raw events behind the records: one size to compare every layout with
     records = json.loads((tier_dir(args.tier, "records") / "summary.json").read_text())
     report = {"tier": args.tier, "raw_mb": records.get("raw_mb"), "layouts": {}}
     for s in args.layouts.split(","):
         names = list(index_definitions(s, args.tier))
-        m = measure(es, names, force_merge=not args.no_force_merge)
-        total = round(sum(v[key]["store_mb"] for v in m.values()), 1)
-        report["layouts"][s] = {"indexes": m, f"total_store_mb_{key}": total}
-        print(f"{s}: {total:>8} MB ({key})")
+        m = measure(es, names)
+        total = round(sum(v["merged"]["store_mb"] for v in m.values()), 1)
+        report["layouts"][s] = {"indexes": m, "total_store_mb_merged": total}
+        print(f"{s}: {total:>8} MB merged")
         for n, v in m.items():
-            a = v["as_loaded"]
-            line = f"   {n:24} loaded {a['store_mb']:>7} MB / {a['segments']:>3} seg"
-            if "merged" in v:
-                line += f"  ->  merged {v['merged']['store_mb']:>7} MB"
-            print(line)
+            a, b = v["as_loaded"], v["merged"]
+            print(
+                f"   {n:24} loaded {a['store_mb']:>7} MB / {a['segments']:>3} seg"
+                f"  ->  merged {b['store_mb']:>7} MB"
+            )
     print(f"Saved {save_result(f'storage-{args.tier}', es, report)}")
     return 0
 

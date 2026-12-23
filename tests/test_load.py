@@ -275,25 +275,24 @@ class FakeLoadES:
         return {"count": 2}
 
 
-def _bulk_dir(tmp_path):
-    out = tmp_path / "bulk" / "s1"
+def _write_bulk_files(tmp_path):
+    out = tmp_path / "data/dev/bulk/s1"
     out.mkdir(parents=True)
     for entity in ENTITY_FIELDS:  # every S1 index needs a bulk file
         (out / f"{entity}.ndjson").write_text(
             "".join(f'{{"index":{{"_id":"{i}"}}}}\n{{"n":{i}}}\n' for i in range(2))
         )
-    return tmp_path / "bulk"
 
 
 def _run_load(tmp_path, monkeypatch, es):
+    monkeypatch.chdir(tmp_path)
+    _write_bulk_files(tmp_path)
     monkeypatch.setattr(index_bulk, "client", lambda env_file, connections: es)
     saved = {}
     monkeypatch.setattr(
         index_bulk, "save_result", lambda name, es, data: saved.update(data) or "x"
     )
-    argv = ["--tier", "dev", "--layout", "s1", "--recreate"]
-    argv += ["--bulk-dir", str(_bulk_dir(tmp_path))]
-    return index_bulk.main(argv), saved
+    return index_bulk.main(["--tier", "dev", "--layout", "s1", "--recreate"]), saved
 
 
 def test_load_runs_with_refresh_off_and_times_one_refresh_per_index(

@@ -444,7 +444,8 @@ def test_raw_size_is_the_files_own_and_leaves_out_forks(tmp_path):
     assert s["raw_mb"] == 1.0  # é takes two bytes, as in GH Archive's files
 
 
-def test_bucket_count_does_not_change_the_records(tmp_path):
+def test_bucket_count_does_not_change_the_records(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
     alice_new = {"id": 1, "login": "alice-new", "type": "User"}
     renamed = comment_on_pr(eid=2, user=alice_new, at="2024-01-10T13:00:00Z")
     renamed["payload"]["issue"]["user"] = alice_new
@@ -462,9 +463,8 @@ def test_bucket_count_does_not_change_the_records(tmp_path):
 
     outputs = {}
     for n in (1, 2, 3):
-        out = tmp_path / f"out{n}"
-        argv = [str(raw), "--tier", "t", "--out", str(out), "--buckets", str(n)]
-        assert main(argv) == 0
+        out = tmp_path / f"data/t{n}/records"
+        assert main([str(raw), "--tier", f"t{n}", "--buckets", str(n)]) == 0
         assert not list(out.glob("buckets-*"))
         summary = json.loads((out / "summary.json").read_text())
         for k in ("seconds", "buckets"):

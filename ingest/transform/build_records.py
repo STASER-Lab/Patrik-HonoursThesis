@@ -163,7 +163,6 @@ def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("folder", type=Path)
     p.add_argument("--tier", required=True)
-    p.add_argument("--out", type=Path, help="default: data/<tier>/records")
     p.add_argument(
         "--repos", type=Path, help="file of repository ids to keep (one per line)"
     )
@@ -189,7 +188,7 @@ def main(argv: list[str] | None = None) -> int:
     if not files:
         print(f"No *.json.gz files in {args.folder}", file=sys.stderr)
         return 1
-    out = args.out or tier_dir(args.tier, "records")
+    out = tier_dir(args.tier, "records")
     keep = {int(x) for x in args.repos.read_text().split()} if args.repos else None
 
     summary = {

@@ -66,7 +66,7 @@ def test_too_few_iterations_for_p90_gives_no_score_instead_of_a_crash(tmp_path):
     summary, _ = analyse.summarise(analyse.collect(tmp_path, "t"), ["s1", "s2"])
     assert summary["latency"]["per_pair_ms"]["q1-small"]["s1"]["p50"] == 5
     assert summary["latency"]["score_p90"] == {"s1": None, "s2": None}
-    assert summary["finalists"]["read"] is None
+    assert summary["ratio_to_best"]["read"] == {}
     assert "too few iterations" in analyse.markdown(summary, "t")
 
 
@@ -89,18 +89,6 @@ def test_shard_balance_uses_the_largest_index():
     assert analyse.shard_balance({"a": index([40])}) == 1
     # Results from before shard sizes were recorded
     assert analyse.shard_balance({"a": {"merged": {"store_mb": 5}}}) is None
-
-
-def test_finalists_two_winners():
-    f = analyse.finalists({"s1": 30, "s2": 10}, {"s1": 500, "s2": 300})
-    assert f["finalists"] == ["s2", "s1"]
-
-
-def test_finalists_one_winner_takes_runner_up_from_the_closer_measure():
-    read = {"s1": 10, "s2": 11, "s3": 20}
-    update = {"s1": 500, "s2": 100, "s3": 250}
-    f = analyse.finalists(read, update)
-    assert f["finalists"] == ["s1", "s2"] and f["runner_up_from"] == "read"
 
 
 def test_capability_counts_requests_and_never_hides_a_limit_or_a_failure():

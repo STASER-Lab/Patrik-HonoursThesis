@@ -65,6 +65,7 @@ def plan(
     shards: int | None = None,
     replicas: int = 0,
     load_clients: int = 8,
+    replay: bool = True,
 ) -> list[list[str]]:
     names = ",".join(layouts)
     steps: list[list[str]] = []
@@ -83,7 +84,8 @@ def plan(
             # The loads replaced the indexes, so older base- copies are stale
             steps.append([*copy, "--prepare", *(["--recreate"] if loads else [])])
     for r in range(repetitions):
-        steps += [_reset(s, tier, replicas) for s in layouts]
+        if r == 0 or replay:  # reads leave the indexes as they were
+            steps += [_reset(s, tier, replicas) for s in layouts]
         if r == 0:
             steps.append(
                 [*PY, "benchmark.check_answers", "--tier", tier, "--layouts", names]
@@ -98,7 +100,7 @@ def plan(
             steps.append(
                 _race(folder, f"throughput-{s}", r, "--challenge=throughput", only)
             )
-        for s in rotated(layouts, r):
+        for s in rotated(layouts, r) if replay else ():
             run = [*PY, "benchmark.replay.run", "--layout", s, "--tier", tier]
             run += ["--batch-events", str(batch_events), "--repetition", str(r)]
             steps.append(_monitored(f"replay-{s}-r{r}", run))
@@ -156,6 +158,11 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="base- copies already exist: no storage measurement either",
     )
+    p.add_argument(
+        "--no-replay",
+        action="store_true",
+        help="time loads and queries only, for the RQ3 configurations",
+    )
     p.add_argument("--batch-events", type=int, default=1000)
     p.add_argument(
         "--params-args",
@@ -187,6 +194,7 @@ def main(argv: list[str] | None = None) -> int:
         shards=args.shards,
         replicas=args.replicas,
         load_clients=args.load_clients,
+        replay=not args.no_replay,
     )
     print(f"Campaign folder {folder}, {len(steps)} steps")
     if args.dry_run:
