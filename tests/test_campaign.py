@@ -107,6 +107,62 @@ def test_loads_are_monitored_and_replace_older_base_copies():
     assert not [s for s in _steps() if "--prepare" in s and "--recreate" in s]
 
 
+class Runner:
+    """Stands in for subprocess.run: every step leaves one file, and `fail_at` stops
+    at the first command holding that text"""
+
+    def __init__(self, folder, fail_at=None):
+        self.folder, self.fail_at, self.ran = folder, fail_at, []
+
+    def __call__(self, cmd, env):
+        self.ran.append(" ".join(cmd))
+        failed = self.fail_at is not None and self.fail_at in self.ran[-1]
+        name = f"{'failed' if failed else 'ok'}-{len(list(self.folder.iterdir()))}"
+        (self.folder / name).write_text("")
+        return SimpleNamespace(returncode=int(failed))
+
+
+@pytest.fixture
+def stopped(tmp_path, monkeypatch):
+    """Runs a campaign until `fail_at`, then resumes it. Returns both runs' commands"""
+    monkeypatch.chdir(tmp_path)
+    folder = tmp_path / "data/results/t-x"
+    argv = ["--tier", "t", "--name", "x", "--layouts", "s1,s2", "--repetitions", "1"]
+
+    def run(fail_at, extra=()):
+        first, second = Runner(folder, fail_at), Runner(folder)
+        monkeypatch.setattr(campaign.subprocess, "run", first)
+        with pytest.raises(SystemExit, match="failed"):
+            campaign.main(argv)
+        monkeypatch.setattr(campaign.subprocess, "run", second)
+        assert campaign.main([*argv, "--resume", *extra]) == 0
+        return first.ran, second.ran, folder
+
+    return run
+
+
+def test_resume_repeats_only_the_step_that_failed(stopped):
+    first, second, folder = stopped("rally-throughput-r0")
+    assert second[0] == first[-1]
+    whole = [" ".join(c) for c in campaign.plan("t", folder, ("s1", "s2"), 1)]
+    paths = [c.replace(f"{folder}", "data/results/t-x") for c in whole]
+    assert first[:-1] + second == paths
+    # A failed step's results must not be counted next to its repeat's
+    assert not list(folder.glob("failed-*"))
+    assert len(list((folder / "incomplete").glob("failed-*"))) == 1
+
+
+def test_resume_resets_the_indexes_a_stopped_replay_changed(stopped):
+    first, second, _ = stopped("--label replay-s2-r0")
+    assert "benchmark.replay.reset --layout s2" in second[0]
+    assert second[1] == first[-1]
+
+
+def test_resume_refuses_other_options(stopped):
+    with pytest.raises(SystemExit, match="another plan"):
+        stopped("rally-throughput-r0", extra=["--replicas", "1"])
+
+
 def test_loads_refuse_to_keep_older_base_copies(capsys):
     argv = ["--tier", "t", "--name", "x", "--loads", "1", "--shards", "4"]
     with pytest.raises(SystemExit):
