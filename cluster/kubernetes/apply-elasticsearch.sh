@@ -13,7 +13,6 @@ while [ $# -gt 0 ]; do
   esac
   shift 2
 done
-# A default for one missing option would silently resize a running cluster
 if [ -z "$NODES$MEMORY$HEAP" ]; then
   NODES=4 MEMORY=2Gi HEAP=1g
 elif [ -z "$NODES" ] || [ -z "$MEMORY" ] || [ -z "$HEAP" ]; then
