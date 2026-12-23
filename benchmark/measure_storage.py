@@ -1,7 +1,8 @@
 """Measure each layout's index storage as loaded and after force-merging to one segment
 
 Size as loaded depends on when Elasticsearch last merged, so only the merged size is
-comparable between layouts and runs. Merging rewrites the indexes. Run this last.
+comparable between layouts and runs. Merging rewrites the indexes, so a campaign runs
+this before copying them: queries and replays then start from merged indexes.
 """
 
 from __future__ import annotations

@@ -116,6 +116,19 @@ def test_capability_counts_requests_and_never_hides_a_limit_or_a_failure():
     assert cell(two, limit, fail) == "FAIL (1 of 3)"
 
 
+def test_resource_use_is_reported_for_the_layout_that_ran():
+    def run(cpu):
+        return {"busiest_node_cpu_es_pct_mean": cpu, "disk_read_mb": 1} | {
+            "disk_write_mb": 2
+        }
+
+    monitor = {f"rally-throughput-s1-r{r}": run(c) for r, c in enumerate((10, 30, 20))}
+    monitor |= {"rally-throughput-s2-r0": run(90), "rally-latency-r0": run(99)}
+    per = analyse.resource_summary(monitor, ["s1", "s2", "s3"])["rally-throughput"]
+    cpu = {s: v["busiest_node_cpu_es_pct_mean"] for s, v in per.items()}
+    assert cpu == {"s1": 20, "s2": 90, "s3": None}
+
+
 def test_storage_divides_every_layout_by_the_same_raw_size():
     layouts = {
         s: {"total_store_mb_merged": mb, "indexes": {}}

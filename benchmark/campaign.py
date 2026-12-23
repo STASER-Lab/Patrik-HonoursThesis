@@ -1,5 +1,5 @@
-"""Run one tier's measurement protocol: loads, answer check, Rally and update
-replay over several repetitions, then storage.
+"""Run one tier's measurement protocol: loads, storage, then Rally and update replay
+over several repetitions.
 
 Every result goes to one folder of its own, data/results/<tier>-<name>/, through
 HONS_RESULTS_DIR, so `benchmark.analyse` reads exactly this campaign. The first
@@ -8,10 +8,13 @@ same cluster only: results from before and after a change would be mixed. Within
 repetition the layouts are rotated, as in Rally's params, so no layout always goes
 first.
 
-Every layout is reset once before the first repetition, so all repetitions measure
-the same kind of index (a clone) with the campaign's replica count.
-Order of one repetition: Rally latency, Rally throughput (both on the untouched 2024
-indexes), then per layout: reset, replay, reset (so the next step starts from 2024).
+After the loads, measure_storage merges every index to one segment per shard, and the
+base- copies are made from that. Otherwise the number of segments a load happens to
+leave would change query times.
+Each repetition starts by resetting every layout to a fresh clone of its base- copy.
+Then it runs Rally latency, Rally throughput per layout (so the monitor's numbers belong
+to one layout) and, last, the replays, because they change the indexes. A campaign
+therefore leaves replayed indexes behind: the base- copies hold the 2024 state.
 """
 
 from __future__ import annotations
@@ -35,6 +38,21 @@ def _monitored(label: str, command: list[str]) -> list[str]:
     return [*PY, "benchmark.monitor", "--label", label, "--", *command]
 
 
+def _reset(layout: str, tier: str, replicas: int) -> list[str]:
+    cmd = [*PY, "benchmark.replay.reset", "--layout", layout, "--tier", tier]
+    return [*cmd, "--replicas", str(replicas)]
+
+
+def _params(folder: Path, r: int) -> Path:
+    return folder / f"rally-params-r{r}.json"
+
+
+def _race(folder: Path, name: str, r: int, *options: str) -> list[str]:
+    report = folder / f"rally-{name}-r{r}.md"
+    race = ["bash", "benchmark/rally/race.sh", str(_params(folder, r)), str(report)]
+    return _monitored(f"rally-{name}-r{r}", [*race, *options])
+
+
 def plan(
     tier: str,
     folder: Path,
@@ -48,10 +66,7 @@ def plan(
     replicas: int = 0,
     load_clients: int = 8,
 ) -> list[list[str]]:
-    def reset(layout: str) -> list[str]:
-        cmd = [*PY, "benchmark.replay.reset", "--layout", layout, "--tier", tier]
-        return [*cmd, "--replicas", str(replicas)]
-
+    names = ",".join(layouts)
     steps: list[list[str]] = []
     for n in range(loads):
         for s in rotated(layouts, n):
@@ -59,45 +74,34 @@ def plan(
             load += ["--shards", str(shards), "--replicas", str(replicas)]
             load += ["--clients", str(load_clients)]
             steps.append(_monitored(f"load-{s}-l{n}", [*load, "--recreate"]))
-    steps.append(
-        [*PY, "benchmark.check_answers", "--tier", tier, "--layouts", ",".join(layouts)]
-    )
     if prepare:
+        steps.append(
+            [*PY, "benchmark.measure_storage", "--tier", tier, "--layouts", names]
+        )
         for s in layouts:
-            steps.append(
-                [
-                    *PY,
-                    "benchmark.replay.reset",
-                    "--layout",
-                    s,
-                    "--tier",
-                    tier,
-                    "--prepare",
-                    # The loads replaced the indexes, so older base- copies are stale
-                    *(["--recreate"] if loads else []),
-                ]
-            )
-    steps += [reset(s) for s in layouts]
+            copy = [*PY, "benchmark.replay.reset", "--layout", s, "--tier", tier]
+            # The loads replaced the indexes, so older base- copies are stale
+            steps.append([*copy, "--prepare", *(["--recreate"] if loads else [])])
     for r in range(repetitions):
-        params = folder / f"rally-params-r{r}.json"
+        steps += [_reset(s, tier, replicas) for s in layouts]
+        if r == 0:
+            steps.append(
+                [*PY, "benchmark.check_answers", "--tier", tier, "--layouts", names]
+            )
         steps.append(
             [*PY, "benchmark.rally.params", "--tier", tier, "--repetition", str(r)]
-            + ["--layouts", ",".join(layouts), "--out", str(params), *params_args]
+            + ["--layouts", names, "--out", str(_params(folder, r)), *params_args]
         )
-        for challenge in ("latency", "throughput"):
-            report = folder / f"rally-{challenge}-r{r}.md"
-            race = ["bash", "benchmark/rally/race.sh", str(params), str(report)]
+        steps.append(_race(folder, "latency", r, "--challenge=latency"))
+        for s in rotated(layouts, r):
+            only = f"--include-tasks=mix-{s}"
             steps.append(
-                _monitored(
-                    f"rally-{challenge}-r{r}", race + [f"--challenge={challenge}"]
-                )
+                _race(folder, f"throughput-{s}", r, "--challenge=throughput", only)
             )
         for s in rotated(layouts, r):
             run = [*PY, "benchmark.replay.run", "--layout", s, "--tier", tier]
             run += ["--batch-events", str(batch_events), "--repetition", str(r)]
-            steps += [reset(s), _monitored(f"replay-{s}-r{r}", run), reset(s)]
-    storage = [*PY, "benchmark.measure_storage", "--tier", tier]
-    steps.append([*storage, "--layouts", ",".join(layouts)])
+            steps.append(_monitored(f"replay-{s}-r{r}", run))
     return steps
 
 
@@ -125,8 +129,7 @@ def _resume(folder: Path, steps: list[list[str]], plan: list[str]) -> int:
     for p in [p for p in folder.iterdir() if p.is_file() and p.name not in known]:
         (folder / "incomplete").mkdir(exist_ok=True)
         p.replace(folder / "incomplete" / p.name)
-    # A replay that stopped midway has changed its indexes: go back to the reset before
-    return done - 1 if "benchmark.replay.run" in steps[done] else done
+    return done
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -149,7 +152,9 @@ def main(argv: list[str] | None = None) -> int:
         help="batches each load sends at the same time, equal for every layout",
     )
     p.add_argument(
-        "--skip-prepare", action="store_true", help="base- copies already exist"
+        "--skip-prepare",
+        action="store_true",
+        help="base- copies already exist: no storage measurement either",
     )
     p.add_argument("--batch-events", type=int, default=1000)
     p.add_argument(
@@ -189,16 +194,22 @@ def main(argv: list[str] | None = None) -> int:
             print(f"{i:>3}  {shlex.join(cmd)}")
         return 0
     commands = [shlex.join(cmd).replace(sys.executable, "python") for cmd in steps]
+    env = {**os.environ, "HONS_RESULTS_DIR": str(folder)}
     if args.resume:
         skip = _resume(folder, steps, commands)
         print(f"Resuming at step {skip + 1}")
+        if "benchmark.replay.run" in (step := steps[skip]):
+            # The replay that stopped midway has changed its indexes
+            layout = step[step.index("--layout") + 1]
+            again = _reset(layout, args.tier, args.replicas)
+            if subprocess.run(again, env=env).returncode != 0:
+                sys.exit(f"Reset failed: {shlex.join(again)}")
     else:
         if folder.exists() and any(folder.iterdir()):
             sys.exit(f"{folder} already holds results: pick a new --name or --resume")
         folder.mkdir(parents=True, exist_ok=True)
         skip = 0
         _save_progress(folder, commands, 0)
-    env = {**os.environ, "HONS_RESULTS_DIR": str(folder)}
     for i, cmd in enumerate(steps[skip:], skip + 1):
         print(f"\n=== step {i}/{len(steps)}: {shlex.join(cmd)}", flush=True)
         if subprocess.run(cmd, env=env).returncode != 0:

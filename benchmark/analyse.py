@@ -21,6 +21,11 @@ from ingest.load.mappings import LAYOUTS
 
 PERCENTILES = {"p50": "50_0", "p90": "90_0", "p99": "99_0"}
 READ_PCT = "p90"
+RESOURCES = {
+    "busiest_node_cpu_es_pct_mean": "busiest node's CPU, % (mean)",
+    "disk_read_mb": "disk read, MB (all nodes)",
+    "disk_write_mb": "disk written, MB (all nodes)",
+}
 TOOLING_LIMIT = 80  # busiest tooling core above this: the client may be the limit
 
 
@@ -159,9 +164,9 @@ def latency_summary(rows: list[dict], layouts: list[str]) -> dict:
     }
 
 
-def throughput_summary(races: dict[int, dict]) -> dict[str, dict]:
+def throughput_summary(races: list[dict]) -> dict[str, dict]:
     per = defaultdict(list)
-    for race in races.values():
+    for race in races:
         for m in race["results"]["op_metrics"]:
             if m["task"].startswith("mix-"):
                 per[m["task"][4:]].append(m["throughput"]["median"])
@@ -235,6 +240,20 @@ def replay_summary(runs: dict[tuple[str, int], dict]) -> dict[str, dict]:
 # Monitor
 
 
+def resource_summary(monitor: dict[str, dict], layouts: list[str]) -> dict:
+    """Per activity and layout, the median over runs. Labels are
+    `<activity>-<layout>-<run>`. The latency race times every layout in one run, so its
+    numbers belong to none of them."""
+    out = {}
+    for activity in ("load", "rally-throughput", "replay"):
+        for s in layouts:
+            runs = [m for k, m in monitor.items() if k.startswith(f"{activity}-{s}-")]
+            out.setdefault(activity, {})[s] = {
+                k: stats([m[k] for m in runs])["median"] for k in RESOURCES
+            }
+    return out
+
+
 def monitor_summary(monitors: dict[str, dict]) -> dict[str, dict]:
     out = {}
     for label, m in sorted(monitors.items()):
@@ -246,6 +265,8 @@ def monitor_summary(monitors: dict[str, dict]) -> dict[str, dict]:
             "heap_used_pct_max": max(
                 (n["heap_used_pct_max"] or 0 for n in nodes), default=None
             ),
+            "disk_read_mb": sum(n["io_read_kb_total"] or 0 for n in nodes) / 1e3,
+            "disk_write_mb": sum(n["io_write_kb_total"] or 0 for n in nodes) / 1e3,
             "gc_old_ms_total": sum(n["gc_old_ms_total"] or 0 for n in nodes),
             "tooling_busiest_core_pct_max": tooling,
             "client_may_limit": tooling is not None and tooling > TOOLING_LIMIT,
@@ -317,11 +338,12 @@ def collect(folder: Path, tier: str) -> dict:
     replays = defaultdict(list)
     for p in folder.glob(f"replay-*-{tier}-r*-*.json"):
         replays[p.name.split("-")[1], _rep(p)].append(p)
-    races = {}
-    for challenge in ("latency", "throughput"):
-        races[challenge] = {
-            _rep(p): _read(p) for p in folder.glob(f"rally-{challenge}-r*.json")
-        }
+    races = {
+        "latency": {_rep(p): _read(p) for p in folder.glob("rally-latency-r*.json")},
+        "throughput": [
+            _read(p) for p in sorted(folder.glob("rally-throughput-*.json"))
+        ],
+    }
     monitors, failed = defaultdict(list), 0
     for p in folder.glob("monitor-*.json"):
         m = _read(p)
@@ -354,6 +376,7 @@ def summarise(c: dict, layouts: list[str]) -> tuple[dict, list[dict]]:
     out["throughput"] = throughput_summary(c["races"]["throughput"])
     out["replay"] = replay_summary(c["replay"])
     out["monitor"] = monitor_summary(c["monitors"])
+    out["resources"] = resource_summary(out["monitor"], layouts)
     out["monitors_failed_ignored"] = c["monitors_failed_ignored"]
     read = (out["latency"] or {}).get(f"score_{READ_PCT}", {})
     update = {s: v["events_per_s"]["median"] for s, v in out["replay"].items()}
@@ -463,6 +486,12 @@ def markdown(s: dict, tier: str) -> str:
         ]
         if lat["pairs_compared"] and None in lat[f"score_{READ_PCT}"].values():
             out += [f"No {READ_PCT}: too few iterations for Rally to report it.", ""]
+    out += ["## Resource use (median over runs)", "", head, rule]
+    for activity, per in s["resources"].items():
+        for k, name in RESOURCES.items():
+            label = f"{activity.removeprefix('rally-').capitalize()}: {name}"
+            row(label, [_f(per[x][k], 1) for x in L])
+    out.append("")
     f, ratio = s["finalists"], s["ratio_to_best"]
     out += [
         "## Finalists",
