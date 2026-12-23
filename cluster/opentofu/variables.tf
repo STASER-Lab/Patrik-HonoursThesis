@@ -57,7 +57,7 @@ variable "tooling_flavor" {
 }
 
 variable "tooling_volume_name" {
-  description = "Name of the p tooling volume created in cluster/storage."
+  description = "Name of the persistent tooling volume created in cluster/storage."
   type        = string
   default     = "hons-tooling-data"
 }

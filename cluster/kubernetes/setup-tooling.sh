@@ -17,8 +17,8 @@ REPO=/data/Patrik-HonoursThesis
 k() { sudo k3s kubectl "$@"; }
 
 echo "==> Persistent volume at /data"
-# Finding description: found by its OpenStack ID, never by a name like /dev/vdb, which could be the
-# scratch disk. The disk's serial number holds the first 20 characters of the ID.
+# Found by its OpenStack ID, never by a name like /dev/vdb, which could be the scratch
+# disk. The disk's serial number holds the first 20 characters of the ID.
 DEVICE=""
 for _ in $(seq 1 30); do
   DEVICE=$(find /dev/disk/by-id -name "*${VOLUME_ID:0:20}*" ! -name '*-part*' -print -quit 2>/dev/null) || true
