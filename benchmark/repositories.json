@@ -2,15 +2,15 @@
   "dev": {
     "repos": {
       "small": 29815410,
-      "median": 721652376,
-      "largest": 197275551
+      "median": 424598738,
+      "largest": 75821432
     },
     "sizes": {
       "small": 5,
-      "median": 58,
-      "largest": 11506
+      "median": 50,
+      "largest": 1769
     },
-    "eligible": 1290,
+    "eligible": 706,
     "queries": [
       "q1",
       "q2",
