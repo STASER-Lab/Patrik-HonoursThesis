@@ -117,6 +117,19 @@ def test_resource_use_is_reported_for_the_layout_that_ran():
     assert cpu == {"s1": 20, "s2": 90, "s3": None}
 
 
+def test_runs_that_waited_for_their_input_are_named():
+    def part(read):
+        return {"seconds": 100, "read_seconds": read}
+
+    loads = [
+        {"layout": "s1", "indexes": [part(5), part(80)]},
+        {"layout": "s2", "indexes": [part(5), part(5)]},
+        {"layout": "s3", "indexes": [{"seconds": 100}]},  # older results
+    ]
+    replays = {("s1", 0): part(30), ("s2", 1): part(10)}
+    assert analyse.slow_reads(loads, replays) == ["load s1 (42%)", "replay s1 r0 (30%)"]
+
+
 def test_storage_divides_every_layout_by_the_same_raw_size():
     layouts = {
         s: {"total_store_mb_merged": mb, "indexes": {}}

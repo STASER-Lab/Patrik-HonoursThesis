@@ -16,7 +16,7 @@ from pathlib import Path
 
 from ingest.load.connect import client, save_result
 from ingest.load.mappings import LAYOUTS
-from ingest.paths import tier_dir
+from ingest.paths import DATA, tier_dir, timed_reads
 
 from .reset import BASE
 
@@ -41,8 +41,9 @@ def replay(es, path: Path, indexes: list[str], batch_events: int) -> dict:
     errors, requests = 0, 0
     first_errors: list = []
     events = 0
+    waited = [0.0]
     start = time.perf_counter()
-    for ops, n in batches(path, batch_events):
+    for ops, n in timed_reads(batches(path, batch_events), waited):
         events += n
         if not ops:
             continue
@@ -63,6 +64,7 @@ def replay(es, path: Path, indexes: list[str], batch_events: int) -> dict:
         "first_errors": first_errors,
         "seconds": round(end - start, 2),
         "refresh_seconds": round(end - refresh_start, 2),
+        "read_seconds": round(waited[0], 2),
     }
 
 
@@ -70,6 +72,12 @@ def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("--layout", choices=LAYOUTS, required=True)
     p.add_argument("--tier", required=True)
+    p.add_argument(
+        "--data",
+        type=Path,
+        default=DATA,
+        help="folder holding <tier>/replay, on a fast local disk when timing matters",
+    )
     p.add_argument("--batch-events", type=int, default=1000)
     p.add_argument("--repetition", type=int, default=0)
     p.add_argument("--env-file", type=Path)
@@ -77,7 +85,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.batch_events < 1:
         p.error("--batch-events must be at least 1")
 
-    writes = tier_dir(args.tier, "replay")
+    writes = tier_dir(args.tier, "replay", args.data)
     derived = json.loads((writes / args.layout / "summary.json").read_text())
     expected = derived["expected_counts"]
     indexes = sorted(expected)

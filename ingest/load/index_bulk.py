@@ -12,7 +12,7 @@ import time
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from pathlib import Path
 
-from ingest.paths import tier_dir
+from ingest.paths import DATA, tier_dir, timed_reads
 
 from .connect import client, save_result
 from .mappings import LAYOUTS, index_definitions, index_name
@@ -61,10 +61,11 @@ def load_index(es, index: str, path: Path, batch_docs: int, clients: int = 1) ->
                     if len(first_errors) < 3:
                         first_errors.append(err)
 
+    waited = [0.0]
     start = time.perf_counter()
     with ThreadPoolExecutor(clients) as pool:
         sending: set[Future] = set()
-        for ops, b in batches(path, batch_docs):
+        for ops, b in timed_reads(batches(path, batch_docs), waited):
             # At most `clients` batches are sent at once, and one more is in memory
             if len(sending) == clients:
                 done, sending = wait(sending, return_when=FIRST_COMPLETED)
@@ -84,6 +85,7 @@ def load_index(es, index: str, path: Path, batch_docs: int, clients: int = 1) ->
         "first_errors": first_errors,
         "seconds": round(seconds, 2),
         "refresh_seconds": round(seconds - (refresh_start - start), 2),
+        "read_seconds": round(waited[0], 2),
         "docs_per_s": round(docs / seconds) if seconds else None,
         "source_mb": round(mb, 1),
         "source_mb_per_s": round(mb / seconds, 2) if seconds else None,
@@ -94,6 +96,12 @@ def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("--layout", choices=LAYOUTS, required=True)
     p.add_argument("--tier", required=True)
+    p.add_argument(
+        "--data",
+        type=Path,
+        default=DATA,
+        help="folder holding <tier>/bulk, on a fast local disk when timing matters",
+    )
     p.add_argument("--batch-docs", type=int, default=1000)
     p.add_argument(
         "--clients", type=int, default=8, help="batches sent at the same time"
@@ -106,7 +114,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.clients < 1:
         p.error("--clients must be at least 1")
 
-    bulk_dir = tier_dir(args.tier, "bulk")
+    bulk_dir = tier_dir(args.tier, "bulk", args.data)
     files = sorted((bulk_dir / args.layout).glob("*.ndjson"))
     defs = index_definitions(args.layout, args.tier, args.shards, args.replicas)
     plan = [(index_name(args.layout, args.tier, f.stem), f) for f in files]
