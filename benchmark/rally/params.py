@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import argparse
 import json
+from collections.abc import Iterable
 from pathlib import Path
 
-from benchmark.repositories import QUERIES, REPOSITORIES_FILE
+from benchmark.repositories import QUERIES, saved_repos
 from ingest.load.connect import RESULTS_DIR
 from ingest.load.mappings import LAYOUTS
 
@@ -17,11 +18,11 @@ def rotated(layouts: tuple[str, ...], repetition: int) -> tuple[str, ...]:
 
 
 def latest_check(
-    tier: str, repos: dict[str, int], layouts: tuple[str, ...], results_dir: Path
+    tier: str, repo_ids: Iterable[int], layouts: tuple[str, ...], results_dir: Path
 ) -> tuple[Path, dict[tuple[str, str, int], str]]:
     """Newest check_answers result that covers every query, repository and the
     layouts being timed, with its status per (query, layout, repo_id)."""
-    needed = {(q, s, r) for q in QUERIES for s in layouts for r in repos.values()}
+    needed = {(q, s, r) for q in QUERIES for s in layouts for r in repo_ids}
     for path in sorted(results_dir.glob(f"check-{tier}-*.json"), reverse=True):
         results = json.loads(path.read_text())["results"]
         status = {(x["query"], x["layout"], x["repo_id"]): x["status"] for x in results}
@@ -49,20 +50,23 @@ def combinations(
 
 
 def common_mix(
-    combos: list[dict], layouts: tuple[str, ...]
+    sample: list[int],
+    status: dict[tuple[str, str, int], str],
+    layouts: tuple[str, ...],
 ) -> tuple[list[dict], list[tuple[str, int]]]:
-    """The (query, repository) pairs that every layout passed, and the pairs left out.
+    """The (query, sampled repository) pairs that every layout passed, and the rest.
     Throughput sends this one mix to every layout. Otherwise a layout that cannot
     answer a hard query would skip it and look faster."""
-    passed: dict[tuple[str, int], set[str]] = {}
-    for c in combos:
-        passed.setdefault((c["query"], c["repo_id"]), set()).add(c["layout"])
-    mix = [
-        {"query": q, "repo_id": r} for (q, r), s in passed.items() if s == set(layouts)
-    ]
+    mix, left_out = [], []
+    for q in QUERIES:
+        for r in sample:
+            if all(status[q, s, r] == "pass" for s in layouts):
+                mix.append({"query": q, "repo_id": r})
+            else:
+                left_out.append((q, r))
     if not mix:
         raise SystemExit(f"No query and repository that all of {layouts} passed")
-    return mix, [pair for pair, s in passed.items() if s != set(layouts)]
+    return mix, left_out
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -89,11 +93,20 @@ def main(argv: list[str] | None = None) -> int:
     if unknown:
         raise SystemExit(f"Unknown layouts {unknown}, expected some of {LAYOUTS}")
 
-    repos = json.loads(REPOSITORIES_FILE.read_text())[args.tier]["repos"]
-    check, status = latest_check(args.tier, repos, layouts, args.results)
+    picks = saved_repos(args.tier)
+    repos, sample = picks["repos"], picks["sample"]
+    check, status = latest_check(
+        args.tier, {*repos.values(), *sample}, layouts, args.results
+    )
     combos = combinations(repos, status, layouts, args.repetition)
-    mix, left_out = common_mix(combos, layouts)
-    limited = sorted(k for k, s in status.items() if s == "limit" and k[1] in layouts)
+    mix, left_out = common_mix(sample, status, layouts)
+    limited = sorted(
+        (q, s, label)
+        for q in QUERIES
+        for s in layouts
+        for label, r in repos.items()
+        if status[q, s, r] == "limit"
+    )
 
     out = args.out or Path(f"data/rally/params-{args.tier}-r{args.repetition}.json")
     out.parent.mkdir(parents=True, exist_ok=True)

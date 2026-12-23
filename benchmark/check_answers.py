@@ -58,6 +58,13 @@ def run_one(q, layout: str, es, tier: str, repo_id: int, expected) -> dict:
         }
 
 
+def to_check(picks: dict) -> list[tuple[str, int]]:
+    """(label, repository) for each pick, then for the sample, every repository once"""
+    named = list(picks["repos"].items())
+    done = set(picks["repos"].values())
+    return named + [("sample", r) for r in picks["sample"] if r not in done]
+
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--tier", required=True)
@@ -78,17 +85,19 @@ def main(argv: list[str] | None = None) -> int:
 
     records = args.records or tier_dir(args.tier, "records")
     if args.repos == "auto":
-        repos = load_or_pick(args.tier, records, args.repick)["repos"]
+        picks = load_or_pick(args.tier, records, args.repick)
     else:
-        repos = {f"repo{i}": int(x) for i, x in enumerate(args.repos.split(","))}
-    print("Repositories:", repos)
-    data = ReferenceData(records, set(repos.values()))
+        ids = [int(x) for x in args.repos.split(",")]
+        picks = {"repos": {f"repo{i}": r for i, r in enumerate(ids)}, "sample": []}
+    repos = to_check(picks)
+    print(f"Repositories: {picks['repos']}, and a sample of {len(picks['sample'])}")
+    data = ReferenceData(records, {repo_id for _, repo_id in repos})
     es = client(args.env_file)
 
     results = []
     for qname in args.queries.split(","):
         q = importlib.import_module(f"benchmark.queries.{qname}")
-        for label, repo_id in repos.items():
+        for label, repo_id in repos:
             expected = q.reference(data, repo_id)
             for s in args.layouts.split(","):
                 row = {
@@ -98,13 +107,16 @@ def main(argv: list[str] | None = None) -> int:
                     "layout": s,
                     **run_one(q, s, es, args.tier, repo_id, expected),
                 }
+                results.append(row)
+                if label == "sample" and row["status"] == "pass":
+                    continue  # hundreds of lines. The counts and the file have them
                 detail = (
                     row.get("error")
                     or row.get("diff")
                     or f"{row['requests']} req, {row['ms']} ms"
                 )
-                print(f"{row['status'].upper():5} {qname} {label:8} {s}  {detail}")
-                results.append(row)
+                name = f"{label} {repo_id}" if label == "sample" else label
+                print(f"{row['status'].upper():5} {qname} {name:8} {s}  {detail}")
 
     counts = {
         k: sum(r["status"] == k for r in results) for k in ("pass", "fail", "limit")
@@ -112,7 +124,7 @@ def main(argv: list[str] | None = None) -> int:
     out = save_result(
         f"check-{args.tier}",
         es,
-        {"tier": args.tier, "repos": repos, "counts": counts, "results": results},
+        {"tier": args.tier, **picks, "counts": counts, "results": results},
     )
     print(
         f"{counts['pass']} passed, {counts['fail']} failed, "

@@ -126,7 +126,7 @@ Check that every layout gives the right answers:
 python -m benchmark.check_answers --tier dev --env-file elastic-start-local/.env
 ```
 
-The first run for a tier picks the repositories to ask about and saves them in `benchmark/repositories.json`. Later runs reuse them. Use `--repick` after the tier's records change. `--queries`, `--layouts` and `--repos` narrow a run, for example `--queries q2,q4 --layouts s4`. Each result is PASS, FAIL or LIMIT, and the run fails only on FAIL. The full results go to `data/results/check-<tier>-<time>.json`.
+The first run for a tier picks the repositories to ask about and saves them in `benchmark/repositories.json`. Later runs reuse them. The 100 GB and 1 TB tiers ask about the 10 GB tier's repositories, so run it on the 10 GB tier first. Use `--repick` after the tier's records change. `--queries`, `--layouts` and `--repos` narrow a run, for example `--queries q2,q4 --layouts s4`. Each result is PASS, FAIL or LIMIT, and the run fails only on FAIL. Passes on the 100 sampled repositories are counted but not printed. The full results go to `data/results/check-<tier>-<time>.json`.
 
 Measure storage last, because it force-merges the indexes:
 

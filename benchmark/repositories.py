@@ -1,9 +1,17 @@
-"""Reference data, and the fixed repositories each tier's queries ask about"""
+"""Reference data, and the fixed repositories the queries ask about.
+
+Latency is timed on a small, a median and a large repository. Throughput draws from a
+random sample. Both are picked once, from the 10 GB tier, and asked about again in the
+larger tiers, which hold the same repositories. A change between tiers then comes from
+the data around a repository, not from asking about another one. Each larger tier adds
+its own largest repository, which shows the effect of a repository's size.
+"""
 
 from __future__ import annotations
 
 import importlib
 import json
+import random
 import shutil
 import tempfile
 from collections import defaultdict
@@ -15,6 +23,10 @@ from ingest.load.build_bulk import read_bucket, read_records, spill
 CHILD_ENTITIES = ("issue", "pull_request", "comment", "review", "link")
 QUERIES = ("q1", "q2", "q3", "q4", "q5", "q6", "q7")
 REPOSITORIES_FILE = Path(__file__).with_suffix(".json")
+SHARED_TIER = "10gb"
+LARGER_TIERS = ("100gb", "1tb")
+SAMPLE_SIZE = 100
+SAMPLE_SEED = 2024
 # Records are read into memory about this many bytes of files at a time. In memory
 # they take a few times more
 BUCKET_BYTES = 2_000_000_000
@@ -76,16 +88,13 @@ def _candidate_data(
             shutil.rmtree(bucket)
 
 
-def pick_repos(
-    records_dir: Path,
-    queries: tuple[str, ...] = QUERIES,
-    buckets: int | None = None,
-) -> dict:
-    """The small, median and largest repository, by events, that is informative for
-    every query. By default, the number of buckets follows the size of the records."""
-    sizes = repo_sizes(records_dir)
+def eligible_repos(
+    records_dir: Path, sizes: dict[int, int], buckets: int | None = None
+) -> list[int]:
+    """The repositories that are informative for every query, fewest events first. By
+    default, the number of buckets follows the size of the records."""
     candidates = _link_candidates(records_dir)
-    mods = [importlib.import_module(f"benchmark.queries.{q}") for q in queries]
+    mods = [importlib.import_module(f"benchmark.queries.{q}") for q in QUERIES]
     eligible = []
     for repo_ids, data in _candidate_data(
         records_dir, candidates, buckets or _bucket_count(records_dir)
@@ -96,31 +105,64 @@ def pick_repos(
             if all(m.informative(m.reference(data, r)) for m in mods)
         ]
         del data  # or it stays in memory while the next bucket is read
-    eligible.sort(key=lambda r: (sizes[r], r))
     if not eligible:
         raise ValueError("no repository has an informative answer for every query")
-    chosen = {
-        "small": eligible[0],
-        "median": eligible[len(eligible) // 2],
-        "largest": eligible[-1],
-    }
-    return {
-        "repos": chosen,
-        "sizes": {label: sizes[r] for label, r in chosen.items()},
+    return sorted(eligible, key=lambda r: (sizes[r], r))
+
+
+def pick_repos(tier: str, records_dir: Path, buckets: int | None = None) -> dict:
+    """What `tier` adds to the repositories asked about: only its largest one for a
+    larger tier, otherwise all of them."""
+    sizes = repo_sizes(records_dir)
+    eligible = eligible_repos(records_dir, sizes, buckets)
+    if tier in LARGER_TIERS:
+        repos = {"largest": eligible[-1]}
+    else:
+        repos = {
+            "small": eligible[0],
+            "median": eligible[len(eligible) // 2],
+            "large": eligible[-1],
+        }
+    picks = {
+        "repos": repos,
+        "sizes": {label: sizes[r] for label, r in repos.items()},
         "eligible": len(eligible),
-        "queries": list(queries),
-        "records": str(records_dir),
     }
+    if tier not in LARGER_TIERS:
+        n = min(SAMPLE_SIZE, len(eligible))
+        picks["sample"] = sorted(random.Random(SAMPLE_SEED).sample(eligible, n))
+    return picks
+
+
+def _read_saved() -> dict:
+    if not REPOSITORIES_FILE.exists():
+        return {}
+    return json.loads(REPOSITORIES_FILE.read_text())
+
+
+def saved_repos(tier: str) -> dict:
+    """`repos` (label to id, for latency) and `sample` (ids, for throughput)"""
+    saved = _read_saved()
+    needed = (SHARED_TIER, tier) if tier in LARGER_TIERS else (tier,)
+    for t in needed:
+        if t not in saved:
+            raise SystemExit(f"No repositories picked for {t}: run check_answers on it")
+    first = saved[needed[0]]
+    repos = dict(first["repos"])
+    if tier in LARGER_TIERS:
+        # The same repository under two labels would be timed twice
+        own = saved[tier]["repos"].items()
+        repos |= {label: r for label, r in own if r not in repos.values()}
+    return {"repos": repos, "sample": first["sample"]}
 
 
 def load_or_pick(tier: str, records_dir: Path, repick: bool = False) -> dict:
     """Read the saved repositories for `tier`, or pick and save them. Saved picks
     keep every run on the same repositories. Repick after the tier's records change."""
-    saved = (
-        json.loads(REPOSITORIES_FILE.read_text()) if REPOSITORIES_FILE.exists() else {}
-    )
-    if tier in saved and not repick:
-        return saved[tier]
-    saved[tier] = pick_repos(records_dir)
-    REPOSITORIES_FILE.write_text(json.dumps(saved, indent=2) + "\n")
-    return saved[tier]
+    saved = _read_saved()
+    if tier in LARGER_TIERS and SHARED_TIER not in saved:
+        raise SystemExit(f"Pick the {SHARED_TIER} repositories first: {tier} uses them")
+    if tier not in saved or repick:
+        saved[tier] = pick_repos(tier, records_dir)
+        REPOSITORIES_FILE.write_text(json.dumps(saved, indent=2) + "\n")
+    return saved_repos(tier)
