@@ -115,6 +115,7 @@ python -m ingest.load.index_bulk --layout s1 --tier dev --recreate --env-file el
 | `--shards`, `--replicas` | Index settings (defaults 1 and 0) |
 | `--batch-docs` | Documents per bulk request (default 1,000) |
 | `--clients` | Bulk requests sent at the same time (default 8). Keep it equal for every layout. |
+| `--data DIR` | Read `DIR/<tier>/bulk/` instead of `data/<tier>/bulk/`. The bulk files must be on a fast local disk, or the load measures how fast they are read. `campaign --scratch DIR` copies them there first. |
 
 `index_bulk` prints the speed of each index and saves `data/results/load-<layout>-<tier>-<time>.json`. It exits with an error if any document was rejected.
 

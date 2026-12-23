@@ -1,4 +1,5 @@
 import json
+import time
 from pathlib import Path
 
 import pytest
@@ -6,6 +7,7 @@ import pytest
 from benchmark import check_answers
 from benchmark.replay import derive, run, verify
 from ingest.load import build_bulk, index_bulk
+from ingest.paths import timed_reads
 from ingest.transform import build_records
 
 from .test_replay import _write_hour, two_repos
@@ -65,3 +67,18 @@ def test_commands_look_for_an_unbuilt_tier_in_its_own_folders(tmp_path, monkeypa
         with pytest.raises(FileNotFoundError) as e:
             cli.main(argv)
         assert folder in str(e.value)
+
+
+def test_time_spent_reading_is_measured_and_no_batch_is_lost():
+    def slow():
+        for i in range(3):
+            time.sleep(0.02)
+            yield i, []
+
+    waited = [0.0]
+    got = []
+    for i, _ in timed_reads(slow(), waited):
+        got.append(i)
+        time.sleep(0.05)  # sending is not reading
+    assert got == [0, 1, 2]
+    assert 0.06 <= waited[0] < 0.15

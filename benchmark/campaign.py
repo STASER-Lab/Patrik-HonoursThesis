@@ -29,6 +29,7 @@ from pathlib import Path
 
 from benchmark.rally.params import rotated
 from ingest.load.mappings import LAYOUTS
+from ingest.paths import DATA, tier_dir
 
 PY = [sys.executable, "-m"]
 PROGRESS = "campaign.json"
@@ -66,14 +67,24 @@ def plan(
     replicas: int = 0,
     load_clients: int = 8,
     replay: bool = True,
+    scratch: Path | None = None,
 ) -> list[list[str]]:
     names = ",".join(layouts)
     steps: list[list[str]] = []
+    data = ["--data", str(scratch or DATA)]
+    if scratch:
+        # Before anything is timed or monitored
+        for kind in ["bulk"] * bool(loads) + ["replay"] * replay:
+            for s in layouts:
+                source, copy = (tier_dir(tier, kind, d) / s for d in (DATA, scratch))
+                steps.append(
+                    ["rsync", "-a", "--delete", "--mkpath", f"{source}/", f"{copy}/"]
+                )
     for n in range(loads):
         for s in rotated(layouts, n):
             load = [*PY, "ingest.load.index_bulk", "--layout", s, "--tier", tier]
             load += ["--shards", str(shards), "--replicas", str(replicas)]
-            load += ["--clients", str(load_clients)]
+            load += ["--clients", str(load_clients), *data]
             steps.append(_monitored(f"load-{s}-l{n}", [*load, "--recreate"]))
     if prepare:
         steps.append(
@@ -102,7 +113,7 @@ def plan(
             )
         for s in rotated(layouts, r) if replay else ():
             run = [*PY, "benchmark.replay.run", "--layout", s, "--tier", tier]
-            run += ["--batch-events", str(batch_events), "--repetition", str(r)]
+            run += ["--batch-events", str(batch_events), "--repetition", str(r), *data]
             steps.append(_monitored(f"replay-{s}-r{r}", run))
     return steps
 
@@ -163,6 +174,11 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="time loads and queries only, for the RQ3 configurations",
     )
+    p.add_argument(
+        "--scratch",
+        type=Path,
+        help="fast local disk: the files loads and replays send are copied there first",
+    )
     p.add_argument("--batch-events", type=int, default=1000)
     p.add_argument(
         "--params-args",
@@ -195,6 +211,7 @@ def main(argv: list[str] | None = None) -> int:
         replicas=args.replicas,
         load_clients=args.load_clients,
         replay=not args.no_replay,
+        scratch=args.scratch,
     )
     print(f"Campaign folder {folder}, {len(steps)} steps")
     if args.dry_run:

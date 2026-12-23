@@ -7,13 +7,28 @@ another tier's name. Raw downloads are shared by every tier.
 from __future__ import annotations
 
 import argparse
+import time
+from collections.abc import Iterator
 from pathlib import Path
 
 SELECT_DIR = Path(__file__).parent / "select"
+DATA = Path("data")
 
 
-def tier_dir(tier: str, kind: str) -> Path:
-    return Path("data") / tier / kind
+def tier_dir(tier: str, kind: str, data: Path = DATA) -> Path:
+    return data / tier / kind
+
+
+def timed_reads(batches: Iterator, waited: list[float]) -> Iterator:
+    """The same batches, adding to `waited[0]` the seconds spent getting them. Loads
+    and replays report it: from a slow disk, their speed would be the disk's."""
+    while True:
+        start = time.perf_counter()
+        batch = next(batches, None)
+        waited[0] += time.perf_counter() - start
+        if batch is None:
+            return
+        yield batch
 
 
 def require_repo_list(

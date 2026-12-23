@@ -32,6 +32,15 @@ def test_every_repetition_resets_first_and_replays_last():
     assert modules == one * 2
 
 
+def test_input_files_are_on_the_local_disk_before_anything_is_timed():
+    steps = _steps(loads=1, shards=4, scratch=Path("/scratch"))
+    copies = [s for s in steps if s.startswith("rsync")]
+    assert steps[: len(copies)] == copies and len(copies) == 2 * 3
+    assert copies[0].endswith(" data/t/bulk/s1/ /scratch/t/bulk/s1/")
+    timed = [s for s in steps if "index_bulk" in s or "replay.run" in s]
+    assert timed and all("--data /scratch" in s for s in timed)
+
+
 def test_without_replay_the_indexes_are_reset_only_once():
     steps = _steps(replay=False)
     assert not [s for s in steps if "benchmark.replay.run" in s]
