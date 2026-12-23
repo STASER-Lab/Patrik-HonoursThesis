@@ -7,11 +7,13 @@ comparable between layouts and runs. Merging rewrites the indexes. Run this last
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 from pathlib import Path
 
 from ingest.load.connect import client, save_result
 from ingest.load.mappings import LAYOUTS, index_definitions
+from ingest.paths import tier_dir
 
 
 def store_stats(es, indexes: list[str]) -> dict[str, dict]:
@@ -67,7 +69,9 @@ def main(argv: list[str] | None = None) -> int:
 
     es = client(args.env_file)
     key = "as_loaded" if args.no_force_merge else "merged"
-    report = {"tier": args.tier, "layouts": {}}
+    # The raw events behind the records: one size to compare every layout with
+    records = json.loads((tier_dir(args.tier, "records") / "summary.json").read_text())
+    report = {"tier": args.tier, "raw_mb": records.get("raw_mb"), "layouts": {}}
     for s in args.layouts.split(","):
         names = list(index_definitions(s, args.tier))
         m = measure(es, names, force_merge=not args.no_force_merge)

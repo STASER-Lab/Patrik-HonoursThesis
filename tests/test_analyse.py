@@ -52,8 +52,10 @@ def test_latency_scores_only_pairs_every_layout_answered():
     lat = analyse.latency_summary(analyse.latency_rows(races), ["s1", "s4"])
     assert lat["left_out"] == ["q1-big-s1"]
     assert lat["pairs_compared"] == 2
-    assert lat["per_query_ms"]["q1"]["s1"]["p90"] == 12
-    assert lat["score_p90_ms"] == {"s1": 16, "s4": 25.5}
+    assert lat["per_pair_ms"]["q1-small"]["s1"]["p90"] == 12
+    # s4 is 30 / 12 as slow on q1 and 21 / 20 on q2
+    assert lat["score_p90"]["s1"] == 1
+    assert lat["score_p90"]["s4"] == pytest.approx((2.5 * 1.05) ** 0.5)
 
 
 def test_too_few_iterations_for_p90_gives_no_score_instead_of_a_crash(tmp_path):
@@ -62,8 +64,8 @@ def test_too_few_iterations_for_p90_gives_no_score_instead_of_a_crash(tmp_path):
         m["latency"] = {"50_0": 5, "100_0": 9}  # what Rally writes for 5 iterations
     _write(tmp_path, "rally-latency-r0.json", results)
     summary, _ = analyse.summarise(analyse.collect(tmp_path, "t"), ["s1", "s2"])
-    assert summary["latency"]["per_query_ms"]["q1"]["s1"]["p50"] == 5
-    assert summary["latency"]["score_p90_ms"] == {"s1": None, "s2": None}
+    assert summary["latency"]["per_pair_ms"]["q1-small"]["s1"]["p50"] == 5
+    assert summary["latency"]["score_p90"] == {"s1": None, "s2": None}
     assert summary["finalists"]["read"] is None
     assert "too few iterations" in analyse.markdown(summary, "t")
 
@@ -101,15 +103,26 @@ def test_finalists_one_winner_takes_runner_up_from_the_closer_measure():
     assert f["finalists"] == ["s1", "s2"] and f["runner_up_from"] == "read"
 
 
-def test_correctness_reports_the_worst_status_per_query_and_layout():
-    check = {
-        "results": [
-            {"query": "q2", "layout": "s4", "status": "pass"},
-            {"query": "q2", "layout": "s4", "status": "limit"},
-            {"query": "q2", "layout": "s1", "status": "pass"},
-        ]
+def test_capability_counts_requests_and_never_hides_a_limit_or_a_failure():
+    def cell(*rows):
+        rows = [{"query": "q2", "layout": "s4", **r} for r in rows]
+        return analyse._requests(analyse.capability({"results": rows})["q2"]["s4"])
+
+    two, five = ({"status": "pass", "requests": n} for n in (2, 5))
+    limit, fail = {"status": "limit"}, {"status": "fail"}
+    assert cell(two, two) == "2"
+    assert cell(two, five, limit) == "2–5 (limit: 1 of 3)"
+    assert cell(limit) == "– (limit: 1 of 1)"
+    assert cell(two, limit, fail) == "FAIL (1 of 3)"
+
+
+def test_storage_divides_every_layout_by_the_same_raw_size():
+    layouts = {
+        s: {"total_store_mb_merged": mb, "indexes": {}}
+        for s, mb in (("s1", 70), ("s2", 80))
     }
-    assert analyse.correctness(check) == {"q2": {"s4": "limit", "s1": "pass"}}
+    s = analyse.storage_summary({"raw_mb": 1000, "layouts": layouts})
+    assert (s["s1"]["ratio_to_raw"], s["s2"]["ratio_to_raw"]) == (0.07, 0.08)
 
 
 def _write(folder, name, data):

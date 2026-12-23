@@ -437,6 +437,13 @@ def test_forks_are_dropped_and_events_counted(tmp_path):
     assert s["records"]["repository"] == 1
 
 
+def test_raw_size_is_the_files_own_and_leaves_out_forks(tmp_path):
+    kept, fork = _pr_with_body(6, "é" * 500_000, eid=1), _fork_pr(12, eid=2)
+    fork["payload"]["pull_request"]["body"] = "x" * 3_000_000
+    s = run([write_gz(tmp_path / "a.json.gz", [kept, fork])], None, tmp_path / "out")
+    assert s["raw_mb"] == 1.0  # é takes two bytes, as in GH Archive's files
+
+
 def test_bucket_count_does_not_change_the_records(tmp_path):
     alice_new = {"id": 1, "login": "alice-new", "type": "User"}
     renamed = comment_on_pr(eid=2, user=alice_new, at="2024-01-10T13:00:00Z")
