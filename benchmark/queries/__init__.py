@@ -1,4 +1,4 @@
-"""Q1 to Q7, one module per query.
+"""Q1 to Q8, one module per query.
 
 Each module provides:
 

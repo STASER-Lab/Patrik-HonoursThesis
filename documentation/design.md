@@ -85,7 +85,7 @@ Once the layouts are loaded into Elasticsearch, the benchmark component evaluate
 
 ### Queries
 
-The benchmark revolves around seven queries based on CHAOSS metrics, defined in `benchmark/queries/`. Each one asks about a single repository, and PR stands for pull request:
+The benchmark revolves around eight queries, defined in `benchmark/queries/`. Each one asks about a single repository, and PR stands for pull request. Q1 to Q7 are based on CHAOSS metrics, and Q8 adds full-text search:
 
 1. **Q1:** issues and PRs opened per month in a repository (single-entity baseline)
 
@@ -106,7 +106,10 @@ The benchmark revolves around seven queries based on CHAOSS metrics, defined in 
 
 7. **Q7:** share of human PRs merged in the window whose body closes at least one issue
 
-Together they cover four kinds of access: a single entity (Q1), one hop from a parent to its children (Q2, Q3), a person's history (Q4, Q5), and links between entities (Q6, Q7).
+8. **Q8:** share of human PRs opened in the window with a human comment mentioning "test"
+    - A mention is the whole word, as Elasticsearch's default analyzer splits text: "Test" counts, "pytest" and "test.py" do not.
+
+Together they cover five kinds of access: a single entity (Q1), one hop from a parent to its children (Q2, Q3), a person's history (Q4, Q5), links between entities (Q6, Q7), and full-text search in the children (Q8). Titles and bodies are most of the stored data, so without Q8 the benchmark would pay for indexing text that no query searches.
 
 Each query has a Python reference that computes the answer straight from the records, plus one implementation per layout using the Elasticsearch Query DSL or ES\|QL. Every layout must return exactly the reference answer. `common.py` holds helpers shared by several queries, such as the query window (2024 plus January to April 2025) and pagination. `contributors.py` collects each person's activity times in a repository, which the first-time contributor queries build on.
 

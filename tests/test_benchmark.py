@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import pytest
 
 from benchmark import check_answers, measure_storage, monitor, repositories
-from benchmark.queries import contributors, q1, q2, q3, q4, q5, q6, q7
+from benchmark.queries import contributors, q1, q2, q3, q4, q5, q6, q7, q8
 from benchmark.queries.common import ESQL_LIMIT, EsqlRowLimit, esql_rows
 from benchmark.rally import params
 from ingest.load.mappings import LAYOUTS
@@ -113,7 +113,17 @@ def _repo(rid, extra_comments=0):
                 "created_at": "2024-01-01T12:00:00Z",
             }
         ]
-        * (1 + extra_comments),
+        * (1 + extra_comments)
+        + [
+            {
+                **base,
+                "parent_type": "pr",
+                "parent_key": f"{rid}/2",
+                "author_id": 2,
+                "created_at": "2024-01-02T05:00:00Z",
+                "body": "please test this",
+            }
+        ],
         "link": [
             {
                 "repo_id": rid,
@@ -296,6 +306,24 @@ def test_activity_ignores_bots_and_outside_window():
     assert contributors.reference(d, 10) == {1: [1704067200]}
 
 
+def test_s3_activity_reads_every_page():
+    """Lost pages would change Q4 and Q5 only for the busiest repositories"""
+    data = {"own": [1, 2, 3], "comments": [4], "reviews": []}
+
+    def search(aggs, **kw):
+        out = {}
+        for k, agg in aggs.items():
+            human = agg["aggs"]["human"]
+            start = human["aggs"]["c"]["composite"].get("after", {"n": 0})["n"]
+            rows = [{"key": {"who": 7, "t": t * 1000}} for t in data[k][start:][:2]]
+            c = {"buckets": rows, "after_key": {"n": start + 2}}
+            out[k] = {"human": {"c": c}}
+        return {"aggregations": out}
+
+    es = SimpleNamespace(search=search)
+    assert contributors.nested(es, "dev", 10, page=2) == ({7: [1, 2, 3, 4]}, 2)
+
+
 def test_q4_labels_first_time_by_earlier_activity():
     d = FakeData(
         pull_request=[
@@ -416,6 +444,48 @@ def test_q7_no_merged_prs():
     assert q7.reference(FakeData(), 10) == {"merged": 0, "closing": 0, "share": None}
 
 
+def test_q8_counts_human_prs_with_a_human_mention():
+    def comment(key, body, **kw):
+        return {**_pr_comment(key, 2, "2024-01-10T11:00:00Z", **kw), "body": body}
+
+    d = FakeData(
+        pull_request=[
+            {**PR, "pr_key": "10/1"},
+            {**PR, "pr_key": "10/2"},
+            {**PR, "pr_key": "10/3"},
+            {**PR, "pr_key": "10/4", "author_is_bot": True},
+            {**PR, "pr_key": "10/5", "created_at": "2023-12-01T00:00:00Z"},
+        ],
+        comment=[
+            comment("10/1", "Add a test"),
+            comment("10/1", "Test again"),
+            comment("10/2", "pytest failed"),
+            comment("10/2", None),
+            comment("10/3", "test passed", is_bot=True),
+            comment("10/4", "test"),
+            comment("10/5", "test"),
+            {**comment("10/6", "test"), "parent_type": "issue"},
+        ],
+    )
+    assert q8.reference(d, 10) == {"prs": 3, "mentioning": 1, "share": 0.3333}
+
+
+def test_q8_splits_words_as_elasticsearch_does():
+    """Expected values come from Lucene's StandardAnalyzer"""
+    for text in ("Test.", "test-case", "(test)", "1.test", "test:1", "数据test数据"):
+        assert q8.mentions(text), text
+    for text in (
+        "tests",
+        "unit_test",
+        "test2",
+        "test.py",
+        "a.test",
+        "test's",
+        "test를",
+    ):
+        assert not q8.mentions(text), text
+
+
 def _rows(repos, status="pass", layouts=LAYOUTS):
     return [
         {"query": q, "layout": s, "repo_id": r, "status": status}
@@ -455,7 +525,7 @@ def test_rally_interleaves_layouts_and_skips_limit():
     combos = params.combinations({"small": 1}, status, LAYOUTS, repetition=1)
     assert [c["layout"] for c in combos[:3]] == ["s2", "s3", "s1"]
     assert ("q1", "s4") not in {(c["query"], c["layout"]) for c in combos}
-    assert len(combos) == 7 * 4 - 1
+    assert len(combos) == 8 * 4 - 1
 
 
 def test_rally_refuses_unverified_answers():
@@ -472,7 +542,7 @@ def test_rally_times_only_the_selected_layouts():
     combos = params.combinations({"small": 1}, status, without_s3, repetition=1)
     assert {c["layout"] for c in combos} == set(without_s3)
     assert [c["layout"] for c in combos[:3]] == ["s2", "s4", "s1"]
-    assert len(combos) == 7 * 3
+    assert len(combos) == 8 * 3
 
 
 def test_rally_rejects_unknown_layouts():
@@ -485,13 +555,13 @@ def test_rally_mix_holds_only_pairs_every_timed_layout_passed():
     status = _status(_rows(repos))
     status[("q1", "s4", 2)] = "limit"
     mix, left_out = params.common_mix([1, 2], status, LAYOUTS)
-    assert len(mix) == 7 * 2 - 1
+    assert len(mix) == 8 * 2 - 1
     assert {"query": "q1", "repo_id": 2} not in mix
     assert left_out == [("q1", 2)]
     # Without S4 in the comparison, its limit no longer matters
     without_s4 = ("s1", "s2", "s3")
     mix, left_out = params.common_mix([1, 2], status, without_s4)
-    assert len(mix) == 7 * 2 and not left_out
+    assert len(mix) == 8 * 2 and not left_out
 
 
 def test_rally_refuses_an_empty_mix():

@@ -142,7 +142,7 @@ The experiments answer three research questions:
 
 | RQ | Question | Answered by |
 |---|---|---|
-| RQ1 Capability | How can repository data be modelled in Elasticsearch, and which kinds of queries does each layout support? | Capability ratings for the seven queries |
+| RQ1 Capability | How can repository data be modelled in Elasticsearch, and which kinds of queries does each layout support? | Capability ratings for the eight queries |
 | RQ2 Cost | What does each layout cost in speed and storage, and how do the costs scale as data grows and changes? | Load, storage, query and update benchmarks across three tiers |
 | RQ3 Configuration | How should shards, replicas and nodes be configured for this data, and where does Elastic's standard guidance hold or break down? | Configuration benchmarks on the best layout |
 

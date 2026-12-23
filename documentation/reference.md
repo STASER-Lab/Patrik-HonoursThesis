@@ -13,7 +13,7 @@ Informal references for the tools, data and examples used in this documentation 
 |---|---|
 | [GH Archive](https://www.gharchive.org/) | Public GitHub activity, one compressed JSON file per hour |
 | [Google BigQuery sandbox](https://docs.cloud.google.com/bigquery/docs/sandbox) | Profiling GH Archive and building the tier pool |
-| [CHAOSS metrics](https://chaoss.community/) | The basis of the seven benchmark queries |
+| [CHAOSS metrics](https://chaoss.community/) | The basis of benchmark queries Q1 to Q7 |
 | [Elasticsearch](https://www.elastic.co/docs) | Storing and querying each layout |
 | [Elasticsearch shard sizing guidance](https://www.elastic.co/docs/deploy-manage/production-guidance/optimize-performance/size-shards) | The 10–50 GB per shard tested in RQ3 |
 | [start-local](https://github.com/elastic/start-local) | Running Elasticsearch locally in Docker |

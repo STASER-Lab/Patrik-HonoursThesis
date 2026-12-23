@@ -21,7 +21,7 @@ from pathlib import Path
 from ingest.load.build_bulk import read_bucket, read_records, spill
 
 CHILD_ENTITIES = ("issue", "pull_request", "comment", "review", "link")
-QUERIES = ("q1", "q2", "q3", "q4", "q5", "q6", "q7")
+QUERIES = ("q1", "q2", "q3", "q4", "q5", "q6", "q7", "q8")
 REPOSITORIES_FILE = Path(__file__).with_suffix(".json")
 SHARED_TIER = "10gb"
 LARGER_TIERS = ("100gb", "1tb")
