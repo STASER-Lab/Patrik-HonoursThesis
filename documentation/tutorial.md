@@ -142,9 +142,9 @@ The experiments answer three research questions:
 
 | RQ | Question | Answered by |
 |---|---|---|
-| RQ1 Capability | How can repository data be modelled in Elasticsearch, and which kinds of queries does each layout support? | Capability ratings for the eight queries |
-| RQ2 Cost | What does each layout cost in speed and storage, and how do the costs scale as data grows and changes? | Load, storage, query and update benchmarks across three tiers |
-| RQ3 Configuration | How should shards, replicas and nodes be configured for this data, and where does Elastic's standard guidance hold or break down? | Configuration benchmarks on the best layout |
+| RQ1 Practicality | Which common repository-mining questions can each layout answer exactly, and how much work is left to the researcher? | Capability ratings for the eight queries |
+| RQ2 Performance | How do the layouts compare in loading, storage, query and update performance, and how does this change as the data grows? | Load, storage, query and update benchmarks across three tiers |
+| RQ3 Configuration | For the best read layout, how do shard, replica and node counts affect performance, and does Elastic's shard-size guidance hold for this data? | Configuration benchmarks on the best read layout |
 
 ### Test matrix
 
@@ -169,9 +169,21 @@ Finalists are the best layout for reading and the best for updating (highest upd
 
 Copied fields (S2) do not count as a workaround: their cost is measured by the storage and update tests.
 
-**Update replay** applies January to April 2025 events, in time order, to a loaded 2024 index. It shows what a change costs in each layout: one document in S1 and S4, a document plus every copy in S2, and a whole pull request in S3. Each repetition starts from the same 2024 index: an untouched, write-blocked copy is kept, and the replay runs on a fresh clone of it.
+**Update replay** applies January 2025 events, in time order, to a loaded 2024 index. It shows what a change costs in each layout: one document in S1 and S4, a document plus every copy in S2, and a whole pull request in S3. Each repetition starts from the same 2024 index: an untouched, write-blocked copy is kept, and the replay runs on a fresh clone of it.
 
-**Cluster configuration** changes one setting at a time from the 1 TB baseline (the best read layout on 4 nodes with 1 replica): node count (2 and 4), replicas (0 and 1), and shard count below, at and above Elastic's [recommended 10–50 GB per shard](https://www.elastic.co/docs/deploy-manage/production-guidance/optimize-performance/size-shards). It runs at 1 TB because that is far beyond each node's memory cache, and it gives realistic shard sizes on both sides of the guidance.
+**Same repositories in every tier.** Every query asks about one repository, and the larger tiers ask about the 10 GB tier's repositories again. A change between tiers then comes from the data around a repository. The 100 GB and 1 TB tiers also ask about their own largest repository, which shows the effect of a repository's size.
+
+**Cluster configuration** changes one setting at a time from the baseline, at 1 TB. Loads and queries are measured, not updates:
+
+| Configuration | Nodes | Replicas | Primary shards |
+|---|---|---|---|
+| Baseline | 4 | 1 | 4 |
+| Fewer nodes | 2 | 1 | 4 |
+| No replica | 4 | 0 | 4 |
+| One shard | 4 | 1 | 1 |
+| Many shards | 4 | 1 | 16 |
+
+It runs at 1 TB because smaller tiers give very small shards. A tier is named after its raw events, and the largest index at 1 TB is only about 36 GB (an estimate until it is built). So 1, 4 and 16 shards give about 36, 9 and 2 GB per shard: one size within Elastic's [recommended 10–50 GB per shard](https://www.elastic.co/docs/deploy-manage/production-guidance/optimize-performance/size-shards), and two below it. Shards above 50 GB are not tested. If S4 is the best read layout, the next best is used, because S4's lookup indexes always have one shard.
 
 ### Metrics
 
@@ -191,20 +203,21 @@ Copied fields (S2) do not count as a workaround: their cost is measured by the s
 
 - Warm-up runs, then 5 repetitions of every test.
 - Layouts are interleaved rather than run back to back, so a slow period on the hardware does not land on one layout.
-- Cold runs (after a restart) and warm runs are reported separately.
-- Reported: the median, p90, p99 and the spread between repetitions.
-- The heap is fixed at 31 GB on every node. Elasticsearch and Java versions, heap size and machine type are recorded with every result.
+- Only warm runs are measured. The queries repeat, so after the warm-up their data is in memory whatever the tier. The request cache is off, so every answer is worked out again.
+- Every index is merged to one segment per shard after loading, so chance differences between loads do not affect the queries.
+- Reported: the median, p90, p99 and the spread between repetitions. Two layouts are called different only if their ranges over the repetitions do not overlap.
+- The heap and the memory limit are the same on every node. They are chosen in a trial run at 10 GB and then fixed. The Elasticsearch version, heap, memory limit and processors are recorded with every result.
 
 ### Hypotheses
 
-Written before testing, and reported as confirmed or not:
+Written before any real measurement, and reported as confirmed or not. Hypotheses 1 to 4 date from November 2026, before the first cluster run. Hypotheses 5 and 6 were rewritten in December 2026, after short development runs on one day of data, when a review showed that the old versions could not be tested:
 
 1. S2 is fastest on one-hop reads (Q2, Q3), but slowest to update and largest on disk, because every child repeats its parent's fields.
 2. S3 is fast for reads within one issue or PR, but has the most expensive updates, because changing any child re-indexes the whole document. On the largest repositories, it reaches Elasticsearch's nested limit.
 3. S1 is the smallest and cheapest to update, but slowest on history and link queries (Q4 to Q7), because it joins in the client and needs the most requests.
 4. S4 stores and updates like S1, but hits the ES\|QL row limit on the largest repositories for queries that return a row per PR or issue (Q2, Q4, Q6).
-5. The gaps between layouts widen from 10 GB to 1 TB, as the data outgrows each node's memory.
-6. For RQ3, shard sizes within Elastic's 10–50 GB guidance perform best, and going from 2 to 4 nodes improves query throughput at 1 TB.
+5. For the same repositories, query time grows little from 10 GB to 1 TB, while the cost of an update grows more, most of all in S3.
+6. For RQ3, one large shard answers single queries fastest, because each query asks about one repository but goes to every shard. Four shards load faster and handle more queries at once. Going from 2 to 4 nodes improves query throughput.
 
 ## Tests
 
