@@ -15,7 +15,8 @@ def _steps(**kw):
 
 
 def _module(step):
-    return step.split()[0]
+    """The step's own module, also when it runs under the monitor"""
+    return step.split(" -m ")[-1].split()[0]
 
 
 def test_reads_run_on_2024_and_every_replay_is_reset_before_and_after():
@@ -91,6 +92,25 @@ def test_a_campaign_on_some_layouts_never_asks_for_the_others(
     assert "benchmark.analyse data/results/t-x --tier t --layouts s1,s4" in (
         capsys.readouterr().out
     )
+
+
+def test_loads_are_monitored_and_replace_older_base_copies():
+    steps = _steps(loads=2, shards=4)
+    loads = [s for s in steps if "ingest.load.index_bulk" in s]
+    labels = [s.split("--label ")[1].split()[0] for s in loads]
+    assert labels == [f"load-{s}" for s in ("s1-l0", "s2-l0", "s3-l0")] + [
+        f"load-{s}" for s in ("s2-l1", "s3-l1", "s1-l1")
+    ]
+    assert all("--recreate" in s for s in steps if "--prepare" in s)
+    # Without loads, existing copies may be the ones to keep
+    assert not [s for s in _steps() if "--prepare" in s and "--recreate" in s]
+
+
+def test_loads_refuse_to_keep_older_base_copies(capsys):
+    argv = ["--tier", "t", "--name", "x", "--loads", "1", "--shards", "4"]
+    with pytest.raises(SystemExit):
+        campaign.main([*argv, "--skip-prepare", "--dry-run"])
+    assert "--skip-prepare" in capsys.readouterr().err
 
 
 def test_loads_need_an_explicit_shard_count():

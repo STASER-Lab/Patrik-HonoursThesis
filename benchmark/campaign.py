@@ -48,13 +48,11 @@ def plan(
         return [*cmd, "--replicas", str(replicas)]
 
     steps: list[list[str]] = []
-    # Each timed load replaces the indexes. Stale base- copies then make the
-    # prepare step refuse, rather than replays starting from an older load.
     for n in range(loads):
         for s in rotated(layouts, n):
             load = [*PY, "ingest.load.index_bulk", "--layout", s, "--tier", tier]
             load += ["--shards", str(shards), "--replicas", str(replicas)]
-            steps.append([*load, "--recreate"])
+            steps.append(_monitored(f"load-{s}-l{n}", [*load, "--recreate"]))
     steps.append(
         [*PY, "benchmark.check_answers", "--tier", tier, "--layouts", ",".join(layouts)]
     )
@@ -69,6 +67,8 @@ def plan(
                     "--tier",
                     tier,
                     "--prepare",
+                    # The loads replaced the indexes, so older base- copies are stale
+                    *(["--recreate"] if loads else []),
                 ]
             )
     steps += [reset(s) for s in layouts]
@@ -121,6 +121,8 @@ def main(argv: list[str] | None = None) -> int:
     args = p.parse_args(argv)
     if args.loads and not args.shards:
         p.error("--loads needs --shards (shard placement skews layouts otherwise)")
+    if args.loads and args.skip_prepare:
+        p.error("--loads needs new base- copies: leave out --skip-prepare")
 
     folder = Path("data/results") / f"{args.tier}-{args.name}"
     steps = plan(

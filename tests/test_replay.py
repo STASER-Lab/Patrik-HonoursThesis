@@ -418,6 +418,22 @@ def test_prepare_write_blocks_before_cloning_to_base():
     assert es.calls[1][1]["index.number_of_replicas"] == 0
 
 
+def test_prepare_replaces_base_copies_only_when_asked():
+    es = FakeES({"s1-t-issue": 5, "base-s1-t-issue": 3})
+    with pytest.raises(SystemExit, match="Already prepared"):
+        reset.prepare(es, ["s1-t-issue"])
+    assert es.docs["base-s1-t-issue"] == 3
+    reset.prepare(es, ["s1-t-issue"], recreate=True)
+    assert es.docs["base-s1-t-issue"] == 5
+
+
+def test_prepare_keeps_the_base_copy_when_there_is_nothing_to_copy():
+    es = FakeES({"base-s1-t-issue": 3})
+    with pytest.raises(SystemExit, match="No index to copy"):
+        reset.prepare(es, ["s1-t-issue"], recreate=True)
+    assert "base-s1-t-issue" in es.docs
+
+
 def test_reset_clones_back_with_replicas_refresh_off_and_writes_allowed():
     es = FakeES({"s1-t-issue": 5, "base-s1-t-issue": 3})
     reset.reset(es, ["s1-t-issue"], replicas=1)

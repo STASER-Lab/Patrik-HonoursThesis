@@ -2,6 +2,7 @@
 
 --prepare (once, after loading): write-block each index and clone it to
 base-<index>, which stays write-blocked, has no replicas and is never replayed on.
+With --recreate it replaces existing base- copies. Without it, it refuses.
 Default (before every repetition): delete the layout's indexes and clone them back
 from base-, with --replicas replicas and refresh off. Clones hard-link segment files,
 so primaries take seconds and little disk. Replicas are full copies.
@@ -40,9 +41,14 @@ def _clone(es, source: str, target: str, settings: dict) -> None:
         sys.exit(f"{target} is still {health['status']} after 30 minutes, not green")
 
 
-def prepare(es, indexes: list[str]) -> None:
-    if existing := [i for i in indexes if es.indices.exists(index=BASE + i)]:
-        sys.exit(f"Already prepared: {existing}")
+def prepare(es, indexes: list[str], recreate: bool = False) -> None:
+    existing = [BASE + i for i in indexes if es.indices.exists(index=BASE + i)]
+    if existing and not recreate:
+        sys.exit(f"Already prepared: {existing} (use --recreate to replace them)")
+    if missing := [i for i in indexes if not es.indices.exists(index=i)]:
+        sys.exit(f"No index to copy for {missing}")
+    for i in existing:
+        es.indices.delete(index=i)
     for i in indexes:
         es.indices.put_settings(index=i, settings={"index.blocks.write": True})
         _clone(es, i, BASE + i, {"index.number_of_replicas": 0})
@@ -62,6 +68,9 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--layout", choices=LAYOUTS, required=True)
     p.add_argument("--tier", required=True)
     p.add_argument("--prepare", action="store_true", help="make the base- copies")
+    p.add_argument(
+        "--recreate", action="store_true", help="--prepare replaces old base- copies"
+    )
     p.add_argument("--replicas", type=int, default=0, help="not used by --prepare")
     p.add_argument("--env-file", type=Path)
     args = p.parse_args(argv)
@@ -70,7 +79,7 @@ def main(argv: list[str] | None = None) -> int:
     indexes = names(args.layout, args.tier)
     start = time.perf_counter()
     if args.prepare:
-        prepare(es, indexes)
+        prepare(es, indexes, args.recreate)
     else:
         reset(es, indexes, args.replicas)
     seconds = round(time.perf_counter() - start, 1)
