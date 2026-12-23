@@ -50,10 +50,13 @@ def settings_from(env_file: Path | None = None) -> dict[str, str | None]:
 
 
 def client(
-    env_file: Path | None = None, request_timeout: float = REQUEST_TIMEOUT
+    env_file: Path | None = None,
+    request_timeout: float = REQUEST_TIMEOUT,
+    connections: int = 10,
 ) -> Elasticsearch:
+    """`connections` is how many requests can be open at once and reused after"""
     s = settings_from(env_file)
-    kw = {"request_timeout": request_timeout}
+    kw = {"request_timeout": request_timeout, "connections_per_node": connections}
     if s["ca_certs"]:
         kw["ca_certs"] = s["ca_certs"]
     if s["api_key"]:

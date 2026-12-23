@@ -56,6 +56,18 @@ def test_latency_scores_only_pairs_every_layout_answered():
     assert lat["score_p90_ms"] == {"s1": 16, "s4": 25.5}
 
 
+def test_too_few_iterations_for_p90_gives_no_score_instead_of_a_crash(tmp_path):
+    results = race([(f"q1-small-{s}", 5, None, None) for s in ("s1", "s2")])
+    for m in results["results"]["op_metrics"]:
+        m["latency"] = {"50_0": 5, "100_0": 9}  # what Rally writes for 5 iterations
+    _write(tmp_path, "rally-latency-r0.json", results)
+    summary, _ = analyse.summarise(analyse.collect(tmp_path, "t"), ["s1", "s2"])
+    assert summary["latency"]["per_query_ms"]["q1"]["s1"]["p50"] == 5
+    assert summary["latency"]["score_p90_ms"] == {"s1": None, "s2": None}
+    assert summary["finalists"]["read"] is None
+    assert "too few iterations" in analyse.markdown(summary, "t")
+
+
 def test_finalists_two_winners():
     f = analyse.finalists({"s1": 30, "s2": 10}, {"s1": 500, "s2": 300})
     assert f["finalists"] == ["s2", "s1"]

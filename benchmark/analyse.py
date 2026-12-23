@@ -40,6 +40,12 @@ def stats(values: list[float]) -> dict:
     }
 
 
+def _median(values: list[float | None]) -> float | None:
+    """None if any value is missing, so a median never covers only some of them.
+    Rally reports p90 from 10 iterations and p99 from 100."""
+    return None if None in values else statistics.median(values)
+
+
 def _read(path: Path) -> dict:
     return json.loads(path.read_text())
 
@@ -125,11 +131,11 @@ def latency_summary(rows: list[dict], layouts: list[str]) -> dict:
         repos = [repo for qq, repo in common if qq == q]
         for s in layouts:
             per_query[q][s] = {
-                p: statistics.median(task[q, repo, s][p]["median"] for repo in repos)
+                p: _median([task[q, repo, s][p]["median"] for repo in repos])
                 for p in PERCENTILES
             }
     score = {
-        s: statistics.median(per_query[q][s][READ_PCT] for q in per_query)
+        s: _median([per_query[q][s][READ_PCT] for q in per_query])
         if per_query
         else None
         for s in layouts
@@ -416,6 +422,8 @@ def markdown(s: dict, tier: str) -> str:
             f"Left out (not answered by every layout): {left}.",
             "",
         ]
+        if lat["pairs_compared"] and None in lat[f"score_{READ_PCT}_ms"].values():
+            out += [f"No {READ_PCT}: too few iterations for Rally to report it.", ""]
     f, ratio = s["finalists"], s["ratio_to_best"]
     out += [
         "## Finalists",
