@@ -168,21 +168,37 @@ def throughput_summary(races: dict[int, dict]) -> dict[str, dict]:
 
 
 def load_summary(loads: list[dict]) -> dict[str, dict]:
-    per = defaultdict(lambda: {"docs_per_s": [], "mb_per_s": [], "source_mb": None})
+    """Every layout loads the same records, but not the same documents or bytes: S3 has
+    fewer, larger documents. So only `seconds` compares layouts directly."""
+    per = defaultdict(
+        lambda: {"seconds": [], "docs_per_s": [], "mb_per_s": [], "source_mb": None}
+    )
     for d in loads:
         seconds = sum(i["seconds"] for i in d["indexes"])
         p = per[d["layout"]]
+        p["seconds"].append(seconds)
         p["docs_per_s"].append(d["total_docs"] / seconds)
         p["mb_per_s"].append(d["total_source_mb"] / seconds)
         p["source_mb"] = d["total_source_mb"]
     return {
         s: {
+            "seconds": stats(p["seconds"]),
             "docs_per_s": stats(p["docs_per_s"]),
             "mb_per_s": stats(p["mb_per_s"]),
             "source_mb": p["source_mb"],
         }
         for s, p in sorted(per.items())
     }
+
+
+def shard_balance(indexes: dict[str, dict]) -> float | None:
+    """Largest ÷ median primary shard of the layout's largest index, once merged"""
+    merged = [i["merged"] for i in indexes.values() if "merged" in i]
+    if not merged:
+        return None
+    shards = max(merged, key=lambda m: m["store_mb"]).get("primary_shards_mb")
+    middle = statistics.median(shards) if shards else 0
+    return round(max(shards) / middle, 3) if middle else None
 
 
 def storage_summary(storage: dict, load: dict) -> dict[str, dict]:
@@ -193,6 +209,7 @@ def storage_summary(storage: dict, load: dict) -> dict[str, dict]:
         out[s] = {
             "merged_mb": mb,
             "ratio_to_source": round(mb / src, 3) if mb and src else None,
+            "shard_balance": shard_balance(v["indexes"]),
         }
     return out
 
@@ -366,10 +383,12 @@ def markdown(s: dict, tier: str) -> str:
         out.append("")
     out += ["## Cost (RQ2)", "", head, rule]
     ld = s["load"]
-    row(
-        "Load docs/s (median)",
-        [_f(ld.get(x, {}).get("docs_per_s", {}).get("median"), 0) for x in L],
-    )
+    for k, name, digits in (
+        ("seconds", "Load time s (median)", 1),
+        ("mb_per_s", "Load MB/s (median)", 1),
+        ("docs_per_s", "Load docs/s (median)", 0),
+    ):
+        row(name, [_f(ld.get(x, {}).get(k, {}).get("median"), digits) for x in L])
     if s["storage"]:
         row(
             "Storage merged MB",
@@ -378,6 +397,10 @@ def markdown(s: dict, tier: str) -> str:
         row(
             "Storage ÷ source",
             [_f(s["storage"].get(x, {}).get("ratio_to_source"), 2) for x in L],
+        )
+        row(
+            "Largest ÷ median shard (largest index)",
+            [_f(s["storage"].get(x, {}).get("shard_balance"), 2) for x in L],
         )
     if s["latency"]:
         sc = s["latency"][f"score_{READ_PCT}_ms"]
