@@ -1,10 +1,15 @@
-"""Create one layout's indexes and load its bulk files in fixed-size batches, timed."""
+"""Create one layout's indexes and load its bulk files in fixed-size batches, timed.
+
+Several clients send batches at the same time. With one, the cluster mostly waits for
+the next batch, so the load would measure the client's round trips.
+"""
 
 from __future__ import annotations
 
 import argparse
 import sys
 import time
+from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from pathlib import Path
 
 from ingest.paths import tier_dir
@@ -39,19 +44,35 @@ def create_indexes(es, defs: dict, recreate: bool) -> None:
         es.indices.create(index=name, settings=settings, mappings=d["mappings"])
 
 
-def load_index(es, index: str, path: Path, batch_docs: int) -> dict:
+def load_index(es, index: str, path: Path, batch_docs: int, clients: int = 1) -> dict:
+    """Batches can arrive in any order: every document in a file has its own id."""
     docs = errors = nbytes = 0
     first_errors: list = []
+
+    def send(ops: list):
+        return es.bulk(index=index, operations=ops, filter_path="errors,items.*.error")
+
+    def collect(done: set[Future]) -> None:
+        nonlocal errors
+        for future in done:
+            for item in future.result().get("items", ()):
+                if err := next(iter(item.values())).get("error"):
+                    errors += 1
+                    if len(first_errors) < 3:
+                        first_errors.append(err)
+
     start = time.perf_counter()
-    for ops, b in batches(path, batch_docs):
-        resp = es.bulk(index=index, operations=ops, filter_path="errors,items.*.error")
-        docs += len(ops) // 2
-        nbytes += b
-        for item in resp.get("items", ()):
-            if err := next(iter(item.values())).get("error"):
-                errors += 1
-                if len(first_errors) < 3:
-                    first_errors.append(err)
+    with ThreadPoolExecutor(clients) as pool:
+        sending: set[Future] = set()
+        for ops, b in batches(path, batch_docs):
+            # At most `clients` batches are sent at once, and one more is in memory
+            if len(sending) == clients:
+                done, sending = wait(sending, return_when=FIRST_COMPLETED)
+                collect(done)
+            sending.add(pool.submit(send, ops))
+            docs += len(ops) // 2
+            nbytes += b
+        collect(wait(sending).done)
     refresh_start = time.perf_counter()
     es.indices.refresh(index=index)
     seconds = time.perf_counter() - start
@@ -75,11 +96,16 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--tier", required=True)
     p.add_argument("--bulk-dir", type=Path, help="default: data/<tier>/bulk")
     p.add_argument("--batch-docs", type=int, default=1000)
+    p.add_argument(
+        "--clients", type=int, default=8, help="batches sent at the same time"
+    )
     p.add_argument("--shards", type=int, default=1)
     p.add_argument("--replicas", type=int, default=0)
     p.add_argument("--env-file", type=Path)
     p.add_argument("--recreate", action="store_true", help="replace existing indexes")
     args = p.parse_args(argv)
+    if args.clients < 1:
+        p.error("--clients must be at least 1")
 
     bulk_dir = args.bulk_dir or tier_dir(args.tier, "bulk")
     files = sorted((bulk_dir / args.layout).glob("*.ndjson"))
@@ -91,11 +117,11 @@ def main(argv: list[str] | None = None) -> int:
     if missing := sorted(set(defs) - {idx for idx, _ in plan}):
         sys.exit(f"No bulk file in {bulk_dir / args.layout} for {missing}")
 
-    es = client(args.env_file)
+    es = client(args.env_file, connections=args.clients)
     create_indexes(es, defs, args.recreate)
     results = []
     for idx, path in plan:
-        r = load_index(es, idx, path, args.batch_docs)
+        r = load_index(es, idx, path, args.batch_docs, args.clients)
         print(
             f"{r['index']:30} {r['docs']:>9,} docs {r['seconds']:>8.1f} s "
             f"{r['docs_per_s'] or 0:>8,} docs/s errors {r['errors']}"
@@ -117,6 +143,7 @@ def main(argv: list[str] | None = None) -> int:
             "layout": args.layout,
             "tier": args.tier,
             "batch_docs": args.batch_docs,
+            "clients": args.clients,
             "shards": args.shards,
             "replicas": args.replicas,
             "indexes": results,

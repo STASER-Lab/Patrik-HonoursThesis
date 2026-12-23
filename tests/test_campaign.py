@@ -71,6 +71,7 @@ def test_loads_come_first_and_storage_last():
     steps = _steps(loads=1, shards=4)
     assert all(_module(s) == "ingest.load.index_bulk" for s in steps[:3])
     assert all("--shards 4" in s and "--recreate" in s for s in steps[:3])
+    assert all("--clients 8" in s for s in steps[:3])
     assert _module(steps[3]) == "benchmark.check_answers"
     assert _module(steps[-1]) == "benchmark.measure_storage"
 

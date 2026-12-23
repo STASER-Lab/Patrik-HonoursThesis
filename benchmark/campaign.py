@@ -42,6 +42,7 @@ def plan(
     params_args: list[str] = (),
     shards: int | None = None,
     replicas: int = 0,
+    load_clients: int = 8,
 ) -> list[list[str]]:
     def reset(layout: str) -> list[str]:
         cmd = [*PY, "benchmark.replay.reset", "--layout", layout, "--tier", tier]
@@ -52,6 +53,7 @@ def plan(
         for s in rotated(layouts, n):
             load = [*PY, "ingest.load.index_bulk", "--layout", s, "--tier", tier]
             load += ["--shards", str(shards), "--replicas", str(replicas)]
+            load += ["--clients", str(load_clients)]
             steps.append(_monitored(f"load-{s}-l{n}", [*load, "--recreate"]))
     steps.append(
         [*PY, "benchmark.check_answers", "--tier", tier, "--layouts", ",".join(layouts)]
@@ -109,6 +111,12 @@ def main(argv: list[str] | None = None) -> int:
     )
     p.add_argument("--replicas", type=int, default=0)
     p.add_argument(
+        "--load-clients",
+        type=int,
+        default=8,
+        help="batches each load sends at the same time, equal for every layout",
+    )
+    p.add_argument(
         "--skip-prepare", action="store_true", help="base- copies already exist"
     )
     p.add_argument("--batch-events", type=int, default=1000)
@@ -136,6 +144,7 @@ def main(argv: list[str] | None = None) -> int:
         params_args=shlex.split(args.params_args),
         shards=args.shards,
         replicas=args.replicas,
+        load_clients=args.load_clients,
     )
     print(f"Campaign folder {folder}, {len(steps)} steps")
     if args.dry_run:

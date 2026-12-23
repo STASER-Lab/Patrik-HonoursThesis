@@ -1,4 +1,5 @@
 import json
+import threading
 from types import SimpleNamespace
 
 import pytest
@@ -285,7 +286,7 @@ def _bulk_dir(tmp_path):
 
 
 def _run_load(tmp_path, monkeypatch, es):
-    monkeypatch.setattr(index_bulk, "client", lambda env_file: es)
+    monkeypatch.setattr(index_bulk, "client", lambda env_file, connections: es)
     saved = {}
     monkeypatch.setattr(
         index_bulk, "save_result", lambda name, es, data: saved.update(data) or "x"
@@ -304,6 +305,7 @@ def test_load_runs_with_refresh_off_and_times_one_refresh_per_index(
     created = [kw for name, kw in es.calls if name == "create"]
     assert all(c["settings"]["index"]["refresh_interval"] == "-1" for c in created)
     assert all(c["settings"]["index"]["number_of_replicas"] == 0 for c in created)
+    assert saved["clients"] == 8
     order = [(n, kw["index"]) for n, kw in es.calls if n in ("bulk", "refresh")]
     names = sorted(f"s1-dev-{e}" for e in ENTITY_FIELDS)
     assert order == [(step, n) for n in names for step in ("bulk", "refresh")]
@@ -311,6 +313,38 @@ def test_load_runs_with_refresh_off_and_times_one_refresh_per_index(
     assert es.calls[-1][1]["settings"] == {"index": {"refresh_interval": None}}
     r = saved["indexes"][0]
     assert 0 <= r["refresh_seconds"] <= r["seconds"]
+
+
+def test_clients_send_at_the_same_time_and_every_document_once(tmp_path):
+    path = tmp_path / "x.ndjson"
+    path.write_text("".join(f'{{"index":{{"_id":"{i}"}}}}\n{{}}\n' for i in range(6)))
+    together = threading.Barrier(3, timeout=10)  # breaks unless 3 bulks overlap
+    sent, refreshed = [], []
+
+    def bulk(index, operations, filter_path):
+        assert not refreshed
+        together.wait()
+        sent.extend(json.loads(a)["index"]["_id"] for a in operations[::2])
+        failed = b'"5"' in operations[0]
+        return {"items": [{"index": {"error": "bad"}}]} if failed else {}
+
+    es = SimpleNamespace(
+        bulk=bulk, indices=SimpleNamespace(refresh=lambda index: refreshed.append(1))
+    )
+    r = index_bulk.load_index(es, "x", path, batch_docs=1, clients=3)
+    assert sorted(sent) == list("012345")
+    assert (r["docs"], r["errors"], r["first_errors"]) == (6, 1, ["bad"])
+
+
+def test_a_failed_request_stops_the_load(tmp_path):
+    path = tmp_path / "x.ndjson"
+    path.write_text('{"index":{"_id":"1"}}\n{}\n')
+
+    def bulk(**kw):
+        raise ConnectionError("gone")
+
+    with pytest.raises(ConnectionError):
+        index_bulk.load_index(SimpleNamespace(bulk=bulk), "x", path, 1, clients=2)
 
 
 def test_load_fails_when_documents_are_missing(tmp_path, monkeypatch, capsys):
