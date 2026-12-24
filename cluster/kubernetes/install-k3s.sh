@@ -16,6 +16,32 @@ DATA_NODES=$("${TOFU[@]}" output -json data_private_ips |
 # shellcheck disable=SC2029
 tooling() { ssh "${SSH_OPTS[@]}" "ubuntu@$TOOLING_PUBLIC" "$@"; }
 
+# On first boot a VM installs updates and may reboot, which would cut off this script
+wait_first_boot() {
+  local name=$1 out rc
+  shift
+  for attempt in $(seq 1 60); do
+    rc=0
+    out=$("$@" cloud-init status --wait 2>&1) || rc=$?
+    # 2 means it finished with warnings. 255 is ssh itself: not up yet, or rebooting
+    case $rc in
+      0 | 2) echo "  $name is ready"; return ;;
+      255) echo "  $name is not reachable yet (attempt $attempt): $(tail -n 1 <<< "$out")" ;;
+      *) echo "First boot failed on $name: $out" >&2; return 1 ;;
+    esac
+    sleep 10
+  done
+  echo "Gave up on $name after 10 minutes" >&2
+  return 1
+}
+
+echo "==> Waiting for the first boot to finish"
+wait_first_boot tooling tooling
+for entry in $DATA_NODES; do
+  wait_first_boot "${entry%%=*}" \
+    ssh "${SSH_OPTS[@]}" -J "ubuntu@$TOOLING_PUBLIC" "ubuntu@${entry#*=}"
+done
+
 echo "==> Local disks are mounted"
 # Otherwise the data would go to the small system disk without any error
 tooling mountpoint /scratch

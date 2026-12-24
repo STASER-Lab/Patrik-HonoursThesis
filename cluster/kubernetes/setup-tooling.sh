@@ -45,6 +45,9 @@ fi
 MOUNTED=$(findmnt -n -o SOURCE --mountpoint /data)
 [ "$MOUNTED" = "$DEVICE" ] || { echo "/data is $MOUNTED, not the volume $DEVICE" >&2; exit 1; }
 sudo resize2fs "$DEVICE" # does nothing unless the volume has grown
+# Read 8 MB ahead: each request to the network volume waits for a round trip, and the
+# default 128 KB made reading files about 10 times slower. Lost when the VM reboots.
+sudo blockdev --setra 16384 "$DEVICE"
 sudo chown ubuntu:ubuntu /data
 df -h /data
 
