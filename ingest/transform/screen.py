@@ -20,7 +20,7 @@ EVENT_TYPES = {
 # A byte search skips most lines before JSON parsing. It relies on GH Archive's
 # compact JSON (`"type":"X"`, no spaces): reformatted input would be counted as
 # other_types.
-_TYPE_MARKERS = tuple(f'"type":"{t}"'.encode() for t in EVENT_TYPES)
+TYPE_MARKERS = tuple(f'"type":"{t}"'.encode() for t in EVENT_TYPES)
 
 
 @dataclass
@@ -31,7 +31,7 @@ class Screen:
         for path in files:
             with gzip.open(path, "rb") as f:
                 for line in f:
-                    if not any(m in line for m in _TYPE_MARKERS):
+                    if not any(m in line for m in TYPE_MARKERS):
                         self.counts["other_types"] += 1
                         continue
                     try:

@@ -486,6 +486,9 @@ def test_run_sends_batches_then_one_refresh_and_restores_refresh(tmp_path, monke
     (out / "summary.json").write_text(json.dumps(summary))
     es = FakeES({"s1-t-issue": 3, "base-s1-t-issue": 3})
     monkeypatch.setattr(run, "client", lambda env_file: es)
+    timed = run.replay
+    times = {"seconds": 3.0, "read_seconds": 1.0}
+    monkeypatch.setattr(run, "replay", lambda *a: timed(*a) | times)
     saved = {}
     monkeypatch.setattr(run, "save_result", lambda n, es, d: saved.update(d) or "x")
     assert run.main(["--layout", "s1", "--tier", "t", "--batch-events", "2"]) == 0
@@ -493,4 +496,5 @@ def test_run_sends_batches_then_one_refresh_and_restores_refresh(tmp_path, monke
     assert steps == ["bulk", "bulk", "refresh", "put_settings"]  # empty batch skipped
     assert es.calls[-1][1]["settings"] == {"index": {"refresh_interval": None}}
     assert saved["events"] == 5 and saved["requests"] == 2
+    assert saved["events_per_s"] == 2.5  # 5 events in 3 s, 1 s of it reading
     assert 0 <= saved["refresh_seconds"] <= saved["seconds"]
