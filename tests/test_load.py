@@ -304,7 +304,7 @@ def test_load_runs_with_refresh_off_and_times_one_refresh_per_index(
     created = [kw for name, kw in es.calls if name == "create"]
     assert all(c["settings"]["index"]["refresh_interval"] == "-1" for c in created)
     assert all(c["settings"]["index"]["number_of_replicas"] == 0 for c in created)
-    assert saved["clients"] == 8
+    assert saved["clients"] == 16
     order = [(n, kw["index"]) for n, kw in es.calls if n in ("bulk", "refresh")]
     names = sorted(f"s1-dev-{e}" for e in ENTITY_FIELDS)
     assert order == [(step, n) for n in names for step in ("bulk", "refresh")]

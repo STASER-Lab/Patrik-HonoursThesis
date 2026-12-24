@@ -122,11 +122,11 @@ def test_loads_that_waited_for_their_input_are_named():
         return {"seconds": 100, "read_seconds": read}
 
     loads = [
-        {"layout": "s1", "indexes": [part(5), part(80)]},
+        {"layout": "s1", "indexes": [part(30), part(80)]},
         {"layout": "s2", "indexes": [part(5), part(5)]},
         {"layout": "s3", "indexes": [{"seconds": 100}]},  # older results
     ]
-    assert analyse.slow_reads(loads) == ["load s1 (42%)"]
+    assert analyse.slow_reads(loads) == ["load s1 (55%)"]
 
 
 def test_storage_divides_every_layout_by_the_same_raw_size():

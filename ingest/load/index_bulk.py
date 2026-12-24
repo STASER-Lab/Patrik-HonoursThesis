@@ -104,7 +104,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     p.add_argument("--batch-docs", type=int, default=1000)
     p.add_argument(
-        "--clients", type=int, default=8, help="batches sent at the same time"
+        "--clients", type=int, default=16, help="batches sent at the same time"
     )
     p.add_argument("--shards", type=int, default=1)
     p.add_argument("--replicas", type=int, default=0)
