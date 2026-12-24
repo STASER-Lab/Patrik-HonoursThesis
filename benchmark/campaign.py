@@ -65,7 +65,7 @@ def plan(
     params_args: list[str] = (),
     shards: int | None = None,
     replicas: int = 0,
-    load_clients: int = 8,
+    load_clients: int = 16,
     replay: bool = True,
     scratch: Path | None = None,
 ) -> list[list[str]]:
@@ -161,7 +161,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument(
         "--load-clients",
         type=int,
-        default=8,
+        default=16,
         help="batches each load sends at the same time, equal for every layout",
     )
     p.add_argument(

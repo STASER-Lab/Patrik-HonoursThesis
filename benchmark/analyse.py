@@ -21,9 +21,9 @@ from ingest.load.mappings import LAYOUTS
 
 PERCENTILES = {"p50": "50_0", "p90": "90_0", "p99": "99_0"}
 READ_PCT = "p90"
-# Share of a load spent getting its input: above this, its speed may be the disk's and
-# not Elasticsearch's
-READ_LIMIT = 0.2
+# Share of a load spent getting its input, while earlier batches are being sent. Above
+# this, its speed may be the disk's and not Elasticsearch's
+READ_LIMIT = 0.5
 RESOURCES = {
     "busiest_node_cpu_es_pct_mean": "busiest node's CPU, % (mean)",
     "disk_read_mb": "disk read, MB (all nodes)",
