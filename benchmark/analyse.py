@@ -21,8 +21,8 @@ from ingest.load.mappings import LAYOUTS
 
 PERCENTILES = {"p50": "50_0", "p90": "90_0", "p99": "99_0"}
 READ_PCT = "p90"
-# Share of a load or replay spent getting its input: above this, its speed may be the
-# disk's and not Elasticsearch's
+# Share of a load spent getting its input: above this, its speed may be the disk's and
+# not Elasticsearch's
 READ_LIMIT = 0.2
 RESOURCES = {
     "busiest_node_cpu_es_pct_mean": "busiest node's CPU, % (mean)",
@@ -228,16 +228,15 @@ def storage_summary(storage: dict) -> dict[str, dict]:
     return out
 
 
-def slow_reads(loads: list[dict], replays: dict[tuple[str, int], dict]) -> list[str]:
-    """The loads and replays that spent more than READ_LIMIT of their time reading"""
-    runs = [(f"load {d['layout']}", d["indexes"]) for d in loads]
-    runs += [(f"replay {s} r{r}", [d]) for (s, r), d in sorted(replays.items())]
+def slow_reads(loads: list[dict]) -> list[str]:
+    """The loads that spent more than READ_LIMIT of their time reading. Replay speeds
+    already leave this time out."""
     out = []
-    for name, parts in runs:
-        read = sum(p.get("read_seconds", 0) for p in parts)
-        share = read / (sum(p.get("seconds", 0) for p in parts) or 1)
+    for d in loads:
+        read = sum(i.get("read_seconds", 0) for i in d["indexes"])
+        share = read / (sum(i["seconds"] for i in d["indexes"]) or 1)
         if share > READ_LIMIT:
-            out.append(f"{name} ({share:.0%})")
+            out.append(f"load {d['layout']} ({share:.0%})")
     return out
 
 
@@ -346,7 +345,7 @@ def summarise(c: dict, layouts: list[str]) -> tuple[dict, list[dict]]:
     out["latency"] = latency_summary(lat, layouts) if lat else None
     out["throughput"] = throughput_summary(c["races"]["throughput"])
     out["replay"] = replay_summary(c["replay"])
-    out["slow_reads"] = slow_reads(c["loads"], c["replay"])
+    out["slow_reads"] = slow_reads(c["loads"])
     out["monitor"] = monitor_summary(c["monitors"])
     out["resources"] = resource_summary(out["monitor"], layouts)
     out["monitors_failed_ignored"] = c["monitors_failed_ignored"]

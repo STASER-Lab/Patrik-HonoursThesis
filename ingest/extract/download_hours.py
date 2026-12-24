@@ -1,6 +1,7 @@
 """Download GH Archive hourly files, keeping only files that decompress completely.
 
-Complete files are skipped, so re-running retries only the failed hours.
+Complete files are skipped, so re-running retries only the failed hours. A year is about
+900 GB. With --repos, each file keeps only the events the tiers can use.
 """
 
 from __future__ import annotations
@@ -9,6 +10,7 @@ import argparse
 import csv
 import gzip
 import http.client
+import json
 import shutil
 import sys
 import urllib.error
@@ -19,6 +21,8 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import BinaryIO
+
+from ingest.transform.screen import EVENT_TYPES, TYPE_MARKERS
 
 BASE_URL = "https://data.gharchive.org"
 
@@ -50,6 +54,23 @@ def is_complete_gzip(path: Path) -> bool:
         return False
 
 
+def keep_repos(source: Path, dest: Path, repos: set[int]) -> None:
+    """Copy the lines that the transform would use for `repos`, unchanged. A line it
+    cannot parse, or without a repository, is kept, so that it is still counted."""
+    with gzip.open(source, "rb") as f, gzip.open(dest, "wb", compresslevel=6) as out:
+        for line in f:
+            if not any(m in line for m in TYPE_MARKERS):
+                continue
+            try:
+                event = json.loads(line)
+                repo_id = event["repo"]["id"]
+            except ValueError, KeyError, TypeError:
+                out.write(line)
+                continue
+            if event.get("type") in EVENT_TYPES and repo_id in repos:
+                out.write(line)
+
+
 def fetch(url: str) -> BinaryIO:
     req = urllib.request.Request(url, headers={"User-Agent": "STASER-Lab"})
     return urllib.request.urlopen(req, timeout=60)
@@ -65,7 +86,9 @@ class Result:
     detail: str = ""
 
 
-def download_hour(hour: datetime, out_dir: Path) -> Result:
+def download_hour(
+    hour: datetime, out_dir: Path, repos: set[int] | None = None
+) -> Result:
     """Download one hour into a .part file, renamed only once complete.
 
     A file under its final name is therefore always whole, so an existing one is
@@ -77,13 +100,19 @@ def download_hour(hour: datetime, out_dir: Path) -> Result:
         return Result(hour, "skipped", dest.stat().st_size, "already downloaded")
 
     part = dest.with_name(dest.name + ".part")
+    kept = dest.with_name(dest.name + ".kept")
     try:
         with fetch(url_for(hour)) as resp, open(part, "wb") as f:
             shutil.copyfileobj(resp, f)
         if not is_complete_gzip(part):
             return Result(hour, "failed", detail="incomplete or corrupt gzip")
+        detail = ""
+        if repos is not None:
+            detail = f"kept from {part.stat().st_size / 1e6:.1f} MB"
+            keep_repos(part, kept, repos)
+            kept.replace(part)
         part.replace(dest)
-        return Result(hour, "ok", dest.stat().st_size)
+        return Result(hour, "ok", dest.stat().st_size, detail)
     except urllib.error.HTTPError as e:
         if e.code == 404:
             return Result(hour, "missing", detail="404 not found")
@@ -93,6 +122,7 @@ def download_hour(hour: datetime, out_dir: Path) -> Result:
         return Result(hour, "failed", detail=f"{type(e).__name__}: {e}")
     finally:
         part.unlink(missing_ok=True)
+        kept.unlink(missing_ok=True)
 
 
 def append_manifest(manifest: Path, r: Result) -> None:
@@ -137,6 +167,11 @@ def main(argv: list[str] | None = None) -> int:
         help="exclusive, e.g. 2024-01-11",
     )
     p.add_argument("--out", type=Path, default=Path("data/raw"))
+    p.add_argument(
+        "--repos",
+        type=Path,
+        help="keep only these repositories' events. Use one list per --out folder",
+    )
     p.add_argument("--dry-run", action="store_true", help="print the URLs only")
     args = p.parse_args(argv)
 
@@ -146,11 +181,12 @@ def main(argv: list[str] | None = None) -> int:
             print(url_for(h))
         return 0
 
+    repos = {int(x) for x in args.repos.read_text().split()} if args.repos else None
     args.out.mkdir(parents=True, exist_ok=True)
     manifest = args.out / "manifest.csv"
     total, failed = 0, 0
     for i, h in enumerate(hours, 1):
-        r = download_hour(h, args.out)
+        r = download_hour(h, args.out, repos)
         append_manifest(manifest, r)
         total += r.size_bytes
         failed += r.status == "failed"

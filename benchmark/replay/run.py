@@ -1,8 +1,9 @@
 """Replay one layout's derived writes, N events per bulk request, timed.
 
 The timed window is every bulk request plus one refresh at the end (batch mode, as
-in index_bulk). Indexes must be fresh clones (reset.py): their counts are checked
-against the base- copies first, and against derive's expected counts after.
+in index_bulk). Speeds leave out the time spent reading the writes file. Indexes must
+be fresh clones (reset.py): their counts are checked against the base- copies first,
+and against derive's expected counts after.
 """
 
 from __future__ import annotations
@@ -105,7 +106,8 @@ def main(argv: list[str] | None = None) -> int:
     counts = {i: es.count(index=i)["count"] for i in indexes}
     count_errors = {i: (counts[i], n) for i, n in expected.items() if counts[i] != n}
 
-    s = r["seconds"]
+    # One sender: while it reads the next batch, Elasticsearch has nothing to do
+    s = r["seconds"] - r["read_seconds"]
     per_event = {k: derived[k] for k in ("ops", "docs", "bytes")}
     result = {
         "layout": args.layout,

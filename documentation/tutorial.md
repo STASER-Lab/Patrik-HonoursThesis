@@ -81,7 +81,7 @@ This writes `10gb.txt`, `100gb.txt`, `1tb.txt` and `summary.json` to `ingest/sel
 python -m ingest.extract.download_hours --start 2024-01-10 --end 2024-01-11
 ```
 
-Files go to `data/raw/` (change with `--out`), and every attempt is logged to `data/raw/manifest.csv`. If some hours fail, run the same command again: complete files are skipped. `--dry-run` only prints the URLs.
+Files go to `data/raw/` (change with `--out`), and every attempt is logged to `data/raw/manifest.csv`. If some hours fail, run the same command again: complete files are skipped. `--dry-run` only prints the URLs. `--repos ingest/select/1tb.txt` keeps only the events of that list's repositories while downloading, which is enough for every tier, because each tier contains the smaller ones.
 
 {: .note }
 The tiers are drawn from repositories across all of 2024, so building a real tier needs the whole year downloaded. A single day is enough to try the pipeline.
@@ -195,7 +195,7 @@ It runs at 1 TB because smaller tiers give very small shards. A tier is named af
 | Storage | index size ÷ size of the raw events behind it, merged | `measure_storage` | 2 |
 | Query latency | p50, p90 and p99 in ms | Rally | 2, 3 |
 | Query throughput | queries/s at a fixed number of clients | Rally | 2, 3 |
-| Update throughput | events/s | Replay runner | 2 |
+| Update throughput | events/s, leaving out the time spent reading the file of writes | Replay runner | 2 |
 | Write amplification | documents written per event | Replay runner | 2 |
 | Shard balance | largest ÷ median shard size | Elasticsearch stats | 3 |
 | Resource use | CPU, heap, disk I/O and GC time per node | Monitoring | 2, 3 |
