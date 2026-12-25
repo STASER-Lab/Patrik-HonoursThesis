@@ -1,14 +1,31 @@
-"""Query window, pagination and helpers shared by every query"""
+"""Query window, filters and pagination shared by every query"""
 
 from __future__ import annotations
 
 from datetime import datetime
 
-from ingest.load.mappings import index_name as index_name
+from ingest.load.mappings import index_name
 
 WINDOW_START = "2024-01-01T00:00:00Z"
 WINDOW_END = "2025-01-01T00:00:00Z"  # queries only ever run on the 2024 data
 ESQL_LIMIT = 10_000  # esql.query.result_truncation_max_size default
+
+HUMAN = {"term": {"author_is_bot": False}}
+CLOSING_LINK = {"term": {"target_type": "issue"}}
+HAS_CLOSING_LINK = {
+    "nested": {"path": "links", "query": {"term": {"links.target_type": "issue"}}}
+}
+# S2 only: the author of a comment or review did not open its parent
+NOT_PARENT_AUTHOR = {
+    "script": {
+        "script": {"source": "doc['author_id'].value != doc['parent_author_id'].value"}
+    }
+}
+
+
+def index_names(layout: str, tier: str, *entities: str) -> str:
+    """Several indexes, as one request names them"""
+    return ",".join(index_name(layout, tier, e) for e in entities)
 
 
 def in_window(ts: str | None) -> bool:
@@ -33,18 +50,64 @@ def keep_earliest(first: dict, key, at) -> None:
     first[key] = min(at, first.get(key, at))
 
 
-def window_filter(field: str = "created_at") -> dict:
+def reference_prs(data, repo_id: int, time_field: str) -> dict[str, dict]:
+    """The records of the PRs that `human_prs` finds, by key"""
+    return {
+        p["pr_key"]: p
+        for p in data.records("pull_request", repo_id)
+        if in_window(p[time_field]) and not p["author_is_bot"]
+    }
+
+
+def all_of(*filters: dict) -> dict:
+    return {"bool": {"filter": list(filters)}}
+
+
+def in_repo(repo_id: int) -> dict:
+    return {"term": {"repo_id": repo_id}}
+
+
+def window_filter(field: str) -> dict:
     return {"range": {field: {"gte": WINDOW_START, "lt": WINDOW_END}}}
+
+
+def human_prs(repo_id: int, time_field: str) -> dict:
+    """PRs a human opened in one repository, with `time_field` in the window"""
+    return all_of(in_repo(repo_id), window_filter(time_field), HUMAN)
+
+
+def esql_window(field: str) -> str:
+    return (
+        f'{field} >= TO_DATETIME("{WINDOW_START}") '
+        f'AND {field} < TO_DATETIME("{WINDOW_END}")'
+    )
+
+
+def distinct(field: str) -> dict:
+    """One bucket per value. The size stays under search.max_buckets (65,536): a
+    repository with more values would be undercounted."""
+    return {"terms": {"field": field, "size": 65_000}}
+
+
+def per_month(field: str) -> dict:
+    return {
+        "date_histogram": {
+            "field": field,
+            "calendar_interval": "month",
+            "format": "yyyy-MM",
+            "min_doc_count": 1,
+        }
+    }
 
 
 def search_all(
     es, index: str, query: dict, source: list[str], sort_field: str, page: int = 1000
-):
-    """Every hit for `query` as (hits, requests), paged with search_after.
+) -> tuple[list[dict], int]:
+    """Every document for `query` as (documents, requests), paged with search_after.
 
-    `sort_field` must be unique per document, or pages can skip or repeat hits.
+    `sort_field` must be unique per document, or pages can skip or repeat documents.
     """
-    hits, requests, after = [], 0, None
+    docs, requests, after = [], 0, None
     while True:
         resp = es.search(
             index=index,
@@ -56,26 +119,35 @@ def search_all(
         )
         requests += 1
         batch = resp["hits"]["hits"]
-        hits.extend(batch)
+        docs.extend(h["_source"] for h in batch)
         if len(batch) < page:
-            return hits, requests
+            return docs, requests
         after = batch[-1]["sort"]
 
 
+def composite(keys: dict[str, str], page: int, after: dict | None) -> dict:
+    """One page of a composite aggregation: a bucket per combination of the fields in
+    `keys` (name in the bucket's key -> field)"""
+    sources = [{name: {"terms": {"field": field}}} for name, field in keys.items()]
+    return {"size": page, "sources": sources} | ({"after": after} if after else {})
+
+
 def composite_all(
-    es, index: str, query: dict, sources: list[dict], aggs: dict, page: int = 1000
-):
+    es,
+    index: str,
+    query: dict,
+    keys: dict[str, str],
+    aggs: dict | None = None,
+    page: int = 1000,
+) -> tuple[list[dict], int]:
     """Every composite aggregation bucket as (buckets, requests)"""
     buckets, requests, after = [], 0, None
     while True:
-        comp = {"size": page, "sources": sources}
-        if after:
-            comp["after"] = after
         resp = es.search(
             index=index,
             size=0,
             query=query,
-            aggs={"c": {"composite": comp, "aggs": aggs}},
+            aggs={"c": {"composite": composite(keys, page, after), "aggs": aggs or {}}},
         )
         requests += 1
         agg = resp["aggregations"]["c"]
@@ -92,9 +164,9 @@ class EsqlRowLimit(RuntimeError):
 def esql_rows(es, query: str) -> list[dict]:
     """Run ES|QL and return rows as dicts. A full page of ESQL_LIMIT rows cannot be
     told apart from a truncated one, so it raises EsqlRowLimit."""
-    resp = es.esql.query(query=query)
-    vals = resp["values"]
-    if len(vals) >= ESQL_LIMIT:
-        raise EsqlRowLimit(f"ES|QL returned {len(vals)} rows, the row limit was hit")
-    cols = [c["name"] for c in resp["columns"]]
-    return [dict(zip(cols, v, strict=True)) for v in vals]
+    resp = es.esql.query(query=f"{query} | LIMIT {ESQL_LIMIT}")
+    rows = resp["values"]
+    if len(rows) >= ESQL_LIMIT:
+        raise EsqlRowLimit(f"ES|QL returned {len(rows)} rows, the row limit was hit")
+    columns = [c["name"] for c in resp["columns"]]
+    return [dict(zip(columns, row, strict=True)) for row in rows]

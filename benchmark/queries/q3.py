@@ -6,12 +6,17 @@ A review counts only if a human other than the PR author wrote it.
 from __future__ import annotations
 
 from .common import (
-    WINDOW_END,
-    WINDOW_START,
+    HUMAN,
+    NOT_PARENT_AUTHOR,
+    all_of,
     composite_all,
+    distinct,
     esql_rows,
-    in_window,
+    esql_window,
+    human_prs,
+    in_repo,
     index_name,
+    reference_prs,
     search_all,
     share,
     window_filter,
@@ -23,11 +28,8 @@ def _answer(merged: int, reviewed: int) -> dict:
 
 
 def reference(data, repo_id: int) -> dict:
-    authors = {
-        p["pr_key"]: p["author_id"]
-        for p in data.records("pull_request", repo_id)
-        if in_window(p["merged_at"]) and not p["author_is_bot"]
-    }
+    prs = reference_prs(data, repo_id, "merged_at")
+    authors = {k: p["author_id"] for k, p in prs.items()}
     reviewed = {
         r["pr_key"]
         for r in data.records("review", repo_id)
@@ -41,143 +43,97 @@ def informative(answer: dict) -> bool:
     return answer["merged"] > 0 and answer["reviewed"] > 0
 
 
-def _merged_filter(repo_id):
-    return {
-        "bool": {
-            "filter": [
-                {"term": {"repo_id": repo_id}},
-                window_filter("merged_at"),
-                {"term": {"author_is_bot": False}},
-            ]
-        }
-    }
-
-
-def s1(es, tier, repo_id):
-    hits, n = search_all(
+def s1(es, tier: str, repo_id: int) -> tuple[dict, int]:
+    prs, n1 = search_all(
         es,
         index_name("s1", tier, "pull_request"),
-        _merged_filter(repo_id),
+        human_prs(repo_id, "merged_at"),
         ["pr_key", "author_id"],
         "pr_key",
     )
-    authors = {h["_source"]["pr_key"]: h["_source"]["author_id"] for h in hits}
-    buckets, m = composite_all(
+    authors = {p["pr_key"]: p["author_id"] for p in prs}
+    buckets, n2 = composite_all(
         es,
         index_name("s1", tier, "review"),
-        {
-            "bool": {
-                "filter": [
-                    {"term": {"repo_id": repo_id}},
-                    {"term": {"author_is_bot": False}},
-                ]
-            }
-        },
-        [
-            {"pr": {"terms": {"field": "pr_key"}}},
-            {"who": {"terms": {"field": "author_id"}}},
-        ],
-        {},
+        all_of(in_repo(repo_id), HUMAN),
+        {"pr": "pr_key", "who": "author_id"},
     )
     reviewed = {
         b["key"]["pr"]
         for b in buckets
         if authors.get(b["key"]["pr"]) not in (None, b["key"]["who"])
     }
-    return _answer(len(authors), len(reviewed)), n + m
+    return _answer(len(authors), len(reviewed)), n1 + n2
 
 
-def s2(es, tier, repo_id):
-    pr_idx = index_name("s2", tier, "pull_request")
-    rv_idx = index_name("s2", tier, "review")
-    not_self = {
-        "script": {
-            "script": {
-                "source": "doc['author_id'].value != doc['parent_author_id'].value"
-            }
-        }
-    }
+def s2(es, tier: str, repo_id: int) -> tuple[dict, int]:
+    prs, reviews = (index_name("s2", tier, e) for e in ("pull_request", "review"))
     resp = es.search(
-        index=f"{pr_idx},{rv_idx}",
+        index=f"{prs},{reviews}",
         size=0,
-        query={"term": {"repo_id": repo_id}},
+        query=in_repo(repo_id),
         aggs={
             "merged": {
-                "filter": {
-                    "bool": {
-                        "filter": [
-                            {"term": {"_index": pr_idx}},
-                            window_filter("merged_at"),
-                            {"term": {"author_is_bot": False}},
-                        ]
-                    }
-                }
+                "filter": all_of(
+                    {"term": {"_index": prs}}, window_filter("merged_at"), HUMAN
+                )
             },
             "reviewed": {
-                "filter": {
-                    "bool": {
-                        "filter": [
-                            {"term": {"_index": rv_idx}},
-                            window_filter("parent_merged_at"),
-                            {"term": {"parent_author_is_bot": False}},
-                            {"term": {"author_is_bot": False}},
-                            not_self,
-                        ]
-                    }
-                },
-                # Kept under search.max_buckets (65,536). A repository with more
-                # matching keys would be undercounted
-                "aggs": {"prs": {"terms": {"field": "pr_key", "size": 65_000}}},
+                "filter": all_of(
+                    {"term": {"_index": reviews}},
+                    window_filter("parent_merged_at"),
+                    {"term": {"parent_author_is_bot": False}},
+                    HUMAN,
+                    NOT_PARENT_AUTHOR,
+                ),
+                "aggs": {"prs": distinct("pr_key")},
             },
         },
     )
-    a = resp["aggregations"]
-    return _answer(a["merged"]["doc_count"], len(a["reviewed"]["prs"]["buckets"])), 1
+    found = resp["aggregations"]
+    merged = found["merged"]["doc_count"]
+    return _answer(merged, len(found["reviewed"]["prs"]["buckets"])), 1
 
 
-def s3(es, tier, repo_id):
-    hits, n = search_all(
+def s3(es, tier: str, repo_id: int) -> tuple[dict, int]:
+    prs, n = search_all(
         es,
         index_name("s3", tier, "pull_request"),
-        _merged_filter(repo_id),
+        human_prs(repo_id, "merged_at"),
         ["pr_key", "author_id", "reviews.author_id", "reviews.author_is_bot"],
         "pr_key",
     )
     reviewed = sum(
         any(
-            not r["author_is_bot"] and r["author_id"] != h["_source"]["author_id"]
-            for r in h["_source"].get("reviews", ())
+            not r["author_is_bot"] and r["author_id"] != p["author_id"]
+            for r in p.get("reviews", ())
         )
-        for h in hits
+        for p in prs
     )
-    return _answer(len(hits), reviewed), n
+    return _answer(len(prs), reviewed), n
 
 
-def s4(es, tier, repo_id):
-    rv, pr = index_name("s4", tier, "review"), index_name("s4", tier, "pull_request")
-    merged_window = (
-        f'merged_at >= TO_DATETIME("{WINDOW_START}") '
-        f'AND merged_at < TO_DATETIME("{WINDOW_END}")'
-    )
-    num = esql_rows(
+def s4(es, tier: str, repo_id: int) -> tuple[dict, int]:
+    prs = index_name("s4", tier, "pull_request")
+    merged_in_window = esql_window("merged_at")
+    reviewed = esql_rows(
         es,
         f"""
-        FROM {rv}
-        | WHERE repo_id == {int(repo_id)} AND author_is_bot == false
+        FROM {index_name("s4", tier, "review")}
+        | WHERE repo_id == {repo_id} AND author_is_bot == false
         | RENAME author_id AS reviewer_id
         | KEEP pr_key, reviewer_id
-        | LOOKUP JOIN {pr} ON pr_key
-        | WHERE author_is_bot == false AND reviewer_id != author_id AND {merged_window}
+        | LOOKUP JOIN {prs} ON pr_key
+        | WHERE author_is_bot == false AND reviewer_id != author_id
+          AND {merged_in_window}
         | STATS reviews = COUNT(*) BY pr_key
-        | STATS reviewed = COUNT(*)
-        | LIMIT 10000""",
+        | STATS reviewed = COUNT(*)""",
     )
-    den = esql_rows(
+    merged = esql_rows(
         es,
         f"""
-        FROM {pr}
-        | WHERE repo_id == {int(repo_id)} AND author_is_bot == false AND {merged_window}
-        | STATS merged = COUNT(*)
-        | LIMIT 10000""",
+        FROM {prs}
+        | WHERE repo_id == {repo_id} AND author_is_bot == false AND {merged_in_window}
+        | STATS merged = COUNT(*)""",
     )
-    return _answer(den[0]["merged"], num[0]["reviewed"] if num else 0), 2
+    return _answer(merged[0]["merged"], reviewed[0]["reviewed"] if reviewed else 0), 2

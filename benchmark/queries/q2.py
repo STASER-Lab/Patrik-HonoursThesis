@@ -7,34 +7,28 @@ Covers human PRs opened in the window. An unanswered PR maps to None.
 from __future__ import annotations
 
 from .common import (
-    WINDOW_END,
-    WINDOW_START,
+    HUMAN,
+    NOT_PARENT_AUTHOR,
+    all_of,
     composite_all,
     esql_rows,
-    in_window,
+    esql_window,
+    human_prs,
+    in_repo,
     index_name,
+    index_names,
     keep_earliest,
+    reference_prs,
     search_all,
     seconds_between,
     window_filter,
 )
 
-_CHILDREN = (
+# Entity, field with its PR, field with its time, and the filters that find it
+_RESPONSES = (
     ("comment", "parent_key", "created_at", [{"term": {"parent_type": "pr"}}]),
     ("review", "pr_key", "submitted_at", []),
 )
-
-
-def _pr_filter(repo_id: int) -> dict:
-    return {
-        "bool": {
-            "filter": [
-                {"term": {"repo_id": repo_id}},
-                window_filter(),
-                {"term": {"author_is_bot": False}},
-            ]
-        }
-    }
 
 
 def _finish(prs: dict, first: dict) -> dict:
@@ -45,21 +39,15 @@ def _finish(prs: dict, first: dict) -> dict:
 
 
 def reference(data, repo_id: int) -> dict:
-    prs = {
-        p["pr_key"]: p
-        for p in data.records("pull_request", repo_id)
-        if in_window(p["created_at"]) and not p["author_is_bot"]
-    }
+    prs = reference_prs(data, repo_id, "created_at")
     first: dict = {}
-    items = [
-        (c["parent_key"], c, "created_at")
-        for c in data.records("comment", repo_id)
-        if c["parent_type"] == "pr"
-    ] + [(r["pr_key"], r, "submitted_at") for r in data.records("review", repo_id)]
-    for k, item, tf in items:
-        if (pr := prs.get(k)) and not item["author_is_bot"]:
-            if item["author_id"] != pr["author_id"]:
-                keep_earliest(first, k, item[tf])
+    for entity, key_field, time_field, _ in _RESPONSES:
+        for r in data.records(entity, repo_id):
+            if r.get("parent_type") == "issue":
+                continue
+            pr = prs.get(r[key_field])
+            if pr and not r["author_is_bot"] and r["author_id"] != pr["author_id"]:
+                keep_earliest(first, pr["pr_key"], r[time_field])
     return _finish(prs, first)
 
 
@@ -67,86 +55,65 @@ def informative(answer: dict) -> bool:
     return any(v is not None for v in answer.values())
 
 
-def _pr_list(es, layout, tier, repo_id):
-    hits, n = search_all(
+def _pr_list(es, layout: str, tier: str, repo_id: int) -> tuple[dict, int]:
+    prs, n = search_all(
         es,
         index_name(layout, tier, "pull_request"),
-        _pr_filter(repo_id),
+        human_prs(repo_id, "created_at"),
         ["pr_key", "author_id", "created_at"],
         "pr_key",
     )
-    return {h["_source"]["pr_key"]: h["_source"] for h in hits}, n
+    return {p["pr_key"]: p for p in prs}, n
 
 
-def _s1(es, tier, repo_id):
-    prs, n = _pr_list(es, "s1", tier, repo_id)
+def _s1(es, tier: str, repo_id: int) -> tuple[dict, dict, int]:
+    prs, requests = _pr_list(es, "s1", tier, repo_id)
     first: dict = {}
-    for entity, key_field, time_field, extra in _CHILDREN:
-        buckets, m = composite_all(
+    for entity, key_field, time_field, only_prs in _RESPONSES:
+        buckets, n = composite_all(
             es,
             index_name("s1", tier, entity),
-            {
-                "bool": {
-                    "filter": [
-                        {"term": {"repo_id": repo_id}},
-                        {"term": {"author_is_bot": False}},
-                        *extra,
-                    ]
-                }
-            },
-            [
-                {"pr": {"terms": {"field": key_field}}},
-                {"who": {"terms": {"field": "author_id"}}},
-            ],
+            all_of(in_repo(repo_id), HUMAN, *only_prs),
+            {"pr": key_field, "who": "author_id"},
             {"t": {"min": {"field": time_field}}},
         )
-        n += m
+        requests += n
         for b in buckets:
-            if (pr := prs.get(b["key"]["pr"])) and b["key"]["who"] != pr["author_id"]:
-                keep_earliest(first, b["key"]["pr"], b["t"]["value_as_string"])
-    return prs, first, n
+            pr = prs.get(b["key"]["pr"])
+            if pr and b["key"]["who"] != pr["author_id"]:
+                keep_earliest(first, pr["pr_key"], b["t"]["value_as_string"])
+    return prs, first, requests
 
 
-def _s2(es, tier, repo_id):
-    prs, n = _pr_list(es, "s2", tier, repo_id)
-    not_self = {
-        "script": {
-            "script": {
-                "source": "doc['author_id'].value != doc['parent_author_id'].value"
-            }
-        }
-    }
+def _s2(es, tier: str, repo_id: int) -> tuple[dict, dict, int]:
+    prs, requests = _pr_list(es, "s2", tier, repo_id)
     first: dict = {}
-    for entity, key_field, time_field, extra in _CHILDREN:
-        buckets, m = composite_all(
+    for entity, key_field, time_field, only_prs in _RESPONSES:
+        buckets, n = composite_all(
             es,
             index_name("s2", tier, entity),
-            {
-                "bool": {
-                    "filter": [
-                        {"term": {"repo_id": repo_id}},
-                        {"term": {"author_is_bot": False}},
-                        {"term": {"parent_author_is_bot": False}},
-                        window_filter("parent_created_at"),
-                        not_self,
-                        *extra,
-                    ]
-                }
-            },
-            [{"pr": {"terms": {"field": key_field}}}],
+            all_of(
+                in_repo(repo_id),
+                HUMAN,
+                {"term": {"parent_author_is_bot": False}},
+                window_filter("parent_created_at"),
+                NOT_PARENT_AUTHOR,
+                *only_prs,
+            ),
+            {"pr": key_field},
             {"t": {"min": {"field": time_field}}},
         )
-        n += m
+        requests += n
         for b in buckets:
             keep_earliest(first, b["key"]["pr"], b["t"]["value_as_string"])
-    return prs, first, n
+    return prs, first, requests
 
 
-def _s3(es, tier, repo_id):
-    hits, n = search_all(
+def _s3(es, tier: str, repo_id: int) -> tuple[dict, dict, int]:
+    found, requests = search_all(
         es,
         index_name("s3", tier, "pull_request"),
-        _pr_filter(repo_id),
+        human_prs(repo_id, "created_at"),
         [
             "pr_key",
             "author_id",
@@ -160,18 +127,22 @@ def _s3(es, tier, repo_id):
         ],
         "pr_key",
     )
-    prs, first = {}, {}
-    for h in hits:
-        pr = h["_source"]
-        prs[pr["pr_key"]] = pr
-        for child, tf in (("comments", "created_at"), ("reviews", "submitted_at")):
+    prs = {p["pr_key"]: p for p in found}
+    first: dict = {}
+    for k, pr in prs.items():
+        for child, time_field in (
+            ("comments", "created_at"),
+            ("reviews", "submitted_at"),
+        ):
             for c in pr.get(child, ()):
                 if not c["author_is_bot"] and c["author_id"] != pr["author_id"]:
-                    keep_earliest(first, pr["pr_key"], c[tf])
-    return prs, first, n
+                    keep_earliest(first, k, c[time_field])
+    return prs, first, requests
 
 
-def with_prs(layout: str, es, tier, repo_id):
+def with_prs(
+    layout: str, es, tier: str, repo_id: int
+) -> tuple[dict, dict[str, dict], int]:
     """(answer, PRs, requests) for S1 to S3. Q4 needs both the answer and the PRs, and
     fetching the PRs again would time a request that no client needs to make."""
     fetch = {"s1": _s1, "s2": _s2, "s3": _s3}[layout]
@@ -179,55 +150,47 @@ def with_prs(layout: str, es, tier, repo_id):
     return _finish(prs, first), prs, n
 
 
-def s1(es, tier, repo_id):
+def s1(es, tier: str, repo_id: int) -> tuple[dict, int]:
     answer, _, n = with_prs("s1", es, tier, repo_id)
     return answer, n
 
 
-def s2(es, tier, repo_id):
+def s2(es, tier: str, repo_id: int) -> tuple[dict, int]:
     answer, _, n = with_prs("s2", es, tier, repo_id)
     return answer, n
 
 
-def s3(es, tier, repo_id):
+def s3(es, tier: str, repo_id: int) -> tuple[dict, int]:
     answer, _, n = with_prs("s3", es, tier, repo_id)
     return answer, n
 
 
-def s4(es, tier, repo_id):
-    c, r, p = (
-        index_name("s4", tier, "comment"),
-        index_name("s4", tier, "review"),
-        index_name("s4", tier, "pull_request"),
-    )
-    window = (
-        f'created_at >= TO_DATETIME("{WINDOW_START}") '
-        f'AND created_at < TO_DATETIME("{WINDOW_END}")'
-    )
+def s4(es, tier: str, repo_id: int) -> tuple[dict, int]:
+    prs = index_name("s4", tier, "pull_request")
+    opened_in_window = esql_window("created_at")
     answered = esql_rows(
         es,
         f"""
-        FROM {c},{r}
-        | WHERE repo_id == {int(repo_id)} AND author_is_bot == false
+        FROM {index_names("s4", tier, "comment", "review")}
+        | WHERE repo_id == {repo_id} AND author_is_bot == false
           AND (parent_type == "pr" OR parent_type IS NULL)
         | EVAL pr_key = COALESCE(parent_key, pr_key),
-        responded_at = COALESCE(created_at, submitted_at)
+               responded_at = COALESCE(created_at, submitted_at)
         | RENAME author_id AS responder_id
         | KEEP pr_key, responder_id, responded_at
-        | LOOKUP JOIN {p} ON pr_key
-        | WHERE author_is_bot == false AND responder_id != author_id AND {window}
+        | LOOKUP JOIN {prs} ON pr_key
+        | WHERE author_is_bot == false AND responder_id != author_id
+          AND {opened_in_window}
         | STATS first_response = MIN(responded_at) BY pr_key, created_at
         | EVAL seconds = DATE_DIFF("seconds", created_at, first_response)
-        | KEEP pr_key, seconds
-        | LIMIT 10000""",
+        | KEEP pr_key, seconds""",
     )
-    all_prs = esql_rows(
+    opened = esql_rows(
         es,
         f"""
-        FROM {p}
-        | WHERE repo_id == {int(repo_id)} AND author_is_bot == false AND {window}
-        | KEEP pr_key
-        | LIMIT 10000""",
+        FROM {prs}
+        | WHERE repo_id == {repo_id} AND author_is_bot == false AND {opened_in_window}
+        | KEEP pr_key""",
     )
-    secs = {row["pr_key"]: row["seconds"] for row in answered}
-    return {k: secs.get(k) for k in sorted(r["pr_key"] for r in all_prs)}, 2
+    seconds = {row["pr_key"]: row["seconds"] for row in answered}
+    return {k: seconds.get(k) for k in sorted(row["pr_key"] for row in opened)}, 2

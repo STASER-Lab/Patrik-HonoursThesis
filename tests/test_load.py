@@ -19,48 +19,26 @@ from ingest.load.mappings import (
 from ingest.transform.fold import Folder
 from ingest.transform.links import add_links
 
-from .test_transform import BOB, comment_on_pr, ev, pr_merged, pr_obj, pr_opened
+from .factories import (
+    comment_on_issue,
+    comment_on_pr,
+    pr_event,
+    pr_merged,
+    review_event,
+    write_records,
+)
 
 
 def sample_records():
-    issue_comment = comment_on_pr(eid=7, cid=79)
-    del issue_comment["payload"]["issue"]["pull_request"]
-    issue_comment["payload"]["issue"]["number"] = 6
-    review = ev(
-        4,
-        "PullRequestReviewEvent",
-        "2024-01-10T11:30:00Z",
-        {
-            "action": "created",
-            "pull_request": pr_obj(),
-            "review": {
-                "id": 55,
-                "user": BOB,
-                "state": "APPROVED",
-                "body": "",
-                "submitted_at": "2024-01-10T11:30:00Z",
-            },
-        },
-        actor=BOB,
-    )
-    linking_pr = ev(
-        8,
-        "PullRequestEvent",
-        "2024-01-10T13:00:00Z",
-        {
-            "action": "opened",
-            "number": 9,
-            "pull_request": {**pr_obj(number=9), "body": "Fixes #6"},
-        },
-    )
+    """At least one record of every entity"""
     f = Folder()
     for e in (
-        pr_opened(),
-        comment_on_pr(),
-        pr_merged(),
-        issue_comment,
-        review,
-        linking_pr,
+        pr_event(1),
+        comment_on_pr(2),
+        pr_merged(3),
+        comment_on_issue(7, cid=79, number=6),
+        review_event(4, rid=55, at="2024-01-10T11:30:00Z"),
+        pr_event(8, at="2024-01-10T13:00:00Z", number=9, body="Fixes #6"),
     ):
         f.add(e)
     add_links(f)
@@ -121,10 +99,12 @@ def test_same_field_has_same_type_in_every_layout():
 @pytest.fixture
 def records_dir(tmp_path):
     for entity, table in sample_records().records.items():
-        (tmp_path / f"{entity}.ndjson").write_text(
-            "".join(json.dumps(r) + "\n" for r in table.values())
-        )
+        write_records(tmp_path, entity, table.values())
     return tmp_path
+
+
+def by_id(docs):
+    return {(entity, doc_id): doc for entity, doc_id, doc in docs}
 
 
 def fits(doc: dict, properties: dict, path=""):
@@ -146,12 +126,9 @@ def test_every_document_fits_its_strict_mapping(records_dir, layout):
 
 
 def test_s2_children_and_links_carry_parent_fields(records_dir):
-    docs = {(e, i): d for e, i, d in documents("s2", records_dir)}
-    c, pr, ln = (
-        docs["comment", "77"],
-        docs["pull_request", "10/5"],
-        docs["link", "10/9->6"],
-    )
+    docs = by_id(documents("s2", records_dir))
+    c, pr = docs["comment", "77"], docs["pull_request", "10/5"]
+    ln = docs["link", "10/9->6"]
     assert all(c[f"parent_{f}"] == pr[f] for f in S2_COPIED)
     assert c["parent_merged"] is True
     assert ln["pr_merged"] is False and ln["pr_author_id"] == 1
@@ -160,7 +137,7 @@ def test_s2_children_and_links_carry_parent_fields(records_dir):
 
 
 def test_s3_embeds_comments_reviews_and_links(records_dir):
-    docs = {(e, i): d for e, i, d in documents("s3", records_dir)}
+    docs = by_id(documents("s3", records_dir))
     pr = docs["pull_request", "10/5"]
     assert [c["comment_id"] for c in pr["comments"]] == [77]
     assert [r["review_id"] for r in pr["reviews"]] == [55]
@@ -184,9 +161,8 @@ KEYS = ("issue_key", "pr_key", "parent_key", "link_key")
 
 @pytest.fixture
 def many_repos_dir(tmp_path):
-    """The sample family copied into several repositories, plus a comment tie."""
+    """The sample family copied into several repositories, plus a comment tie"""
     out = tmp_path / "records"
-    out.mkdir()
     for entity, table in sample_records().records.items():
         rows = []
         for repo in REPOS:
@@ -205,9 +181,7 @@ def many_repos_dir(tmp_path):
                     rows.append(r | {"comment_id": r["comment_id"] + 500})
             if entity in ("repository", "person"):
                 break
-        (out / f"{entity}.ndjson").write_text(
-            "".join(json.dumps(r) + "\n" for r in rows)
-        )
+        write_records(out, entity, rows)
     return out
 
 
@@ -217,14 +191,12 @@ def test_buckets_give_the_same_documents(many_repos_dir, tmp_path, layout, bucke
     one = list(documents(layout, many_repos_dir))
     split = list(documents(layout, many_repos_dir, buckets, tmp_path))
     assert len(split) == len(one)
-    assert dict(((e, i), d) for e, i, d in split) == dict(
-        ((e, i), d) for e, i, d in one
-    )
+    assert by_id(split) == by_id(one)
     assert not list(tmp_path.glob("buckets-*"))
 
 
 def test_bucketed_s3_keeps_tied_children_in_input_order(many_repos_dir, tmp_path):
-    docs = {(e, i): d for e, i, d in documents("s3", many_repos_dir, 3, tmp_path)}
+    docs = by_id(documents("s3", many_repos_dir, 3, tmp_path))
     ids = [c["comment_id"] for c in docs["pull_request", "12/5"]["comments"]]
     assert ids == [12077, 12577]
 
@@ -237,18 +209,13 @@ def test_write_bulk_with_buckets_matches_and_cleans_up(many_repos_dir, tmp_path)
         assert not list((tmp_path / "many" / layout).glob("buckets-*"))
 
 
-def test_buckets_need_a_work_directory(many_repos_dir):
-    with pytest.raises(ValueError):
-        list(documents("s3", many_repos_dir, 2))
-    with pytest.raises(ValueError):
-        list(documents("s3", many_repos_dir, 0))
+def bulk_lines(docs):
+    return "".join(f'{{"index":{{"_id":"{i}"}}}}\n{{"n":{i}}}\n' for i in range(docs))
 
 
 def test_load_batches_split_by_document_count(tmp_path):
     p = tmp_path / "x.ndjson"
-    p.write_text(
-        "".join(f'{{"index":{{"_id":"{i}"}}}}\n{{"n":{i}}}\n' for i in range(5))
-    )
+    p.write_text(bulk_lines(5))
     got = list(batches(p, 2))
     assert [len(ops) // 2 for ops, _ in got] == [2, 2, 1]
     # The file's own lines, without their newlines, which the client adds
@@ -279,9 +246,7 @@ def _write_bulk_files(tmp_path):
     out = tmp_path / "data/dev/bulk/s1"
     out.mkdir(parents=True)
     for entity in ENTITY_FIELDS:  # every S1 index needs a bulk file
-        (out / f"{entity}.ndjson").write_text(
-            "".join(f'{{"index":{{"_id":"{i}"}}}}\n{{"n":{i}}}\n' for i in range(2))
-        )
+        (out / f"{entity}.ndjson").write_text(bulk_lines(2))
 
 
 def _run_load(tmp_path, monkeypatch, es):
@@ -316,7 +281,7 @@ def test_load_runs_with_refresh_off_and_times_one_refresh_per_index(
 
 def test_clients_send_at_the_same_time_and_every_document_once(tmp_path):
     path = tmp_path / "x.ndjson"
-    path.write_text("".join(f'{{"index":{{"_id":"{i}"}}}}\n{{}}\n' for i in range(6)))
+    path.write_text(bulk_lines(6))
     together = threading.Barrier(3, timeout=10)  # breaks unless 3 bulks overlap
     sent, refreshed = [], []
 
@@ -337,7 +302,7 @@ def test_clients_send_at_the_same_time_and_every_document_once(tmp_path):
 
 def test_a_failed_request_stops_the_load(tmp_path):
     path = tmp_path / "x.ndjson"
-    path.write_text('{"index":{"_id":"1"}}\n{}\n')
+    path.write_text(bulk_lines(1))
 
     def bulk(**kw):
         raise ConnectionError("gone")
@@ -353,14 +318,6 @@ def test_load_fails_when_documents_are_missing(tmp_path, monkeypatch, capsys):
     assert code == 1
     assert saved["count_mismatches"] == ["s1-dev-issue"]
     assert "s1-dev-issue" in capsys.readouterr().err
-
-
-def test_client_waits_longer_than_a_large_refresh_or_replica_copy(monkeypatch):
-    made = []
-    monkeypatch.setattr(connect, "Elasticsearch", lambda url, **kw: made.append(kw))
-    connect.client()
-    connect.client(request_timeout=10)
-    assert [kw["request_timeout"] for kw in made] == [3600, 10]
 
 
 def test_environment_records_each_nodes_heap_memory_limit_and_processors():

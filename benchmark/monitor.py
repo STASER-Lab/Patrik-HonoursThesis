@@ -1,4 +1,4 @@
-"""Run a command and record each Elasticsearch node's resource use while it runs."""
+"""Run a command and record each Elasticsearch node's resource use while it runs"""
 
 from __future__ import annotations
 
@@ -10,6 +10,7 @@ import time
 from datetime import UTC, datetime
 from pathlib import Path
 
+from ingest.common import get
 from ingest.load import connect
 
 FILTER_PATH = [
@@ -34,26 +35,21 @@ COUNTERS = (
 )
 
 
-def _get(d: dict, *keys):
-    for k in keys:
-        if not isinstance(d, dict) or k not in d:
-            return None
-        d = d[k]
-    return d
+PROC_STAT = Path("/proc/stat")
 
 
 def flatten(node: dict) -> dict:
-    gc = _get(node, "jvm", "gc", "collectors") or {}
-    io = _get(node, "fs", "io_stats", "total") or {}
-    heap = _get(node, "jvm", "mem", "heap_used_in_bytes")
-    heap_max = _get(node, "jvm", "mem", "heap_max_in_bytes")
+    gc = get(node, "jvm.gc.collectors") or {}
+    io = get(node, "fs.io_stats.total") or {}
+    heap = get(node, "jvm.mem.heap_used_in_bytes")
+    heap_max = get(node, "jvm.mem.heap_max_in_bytes")
     return {
         "timestamp_ms": node.get("timestamp"),
-        "cpu_os_pct": _get(node, "os", "cpu", "percent"),
-        "cpu_es_pct": _get(node, "process", "cpu", "percent"),
+        "cpu_os_pct": get(node, "os.cpu.percent"),
+        "cpu_es_pct": get(node, "process.cpu.percent"),
         "heap_used_pct": None if not heap_max else round(100 * heap / heap_max, 1),
-        "gc_young_ms": _get(gc, "young", "collection_time_in_millis"),
-        "gc_old_ms": _get(gc, "old", "collection_time_in_millis"),
+        "gc_young_ms": get(gc, "young.collection_time_in_millis"),
+        "gc_old_ms": get(gc, "old.collection_time_in_millis"),
         "io_read_ops": io.get("read_operations"),
         "io_write_ops": io.get("write_operations"),
         "io_read_kb": io.get("read_kilobytes"),
@@ -61,20 +57,18 @@ def flatten(node: dict) -> dict:
     }
 
 
-PROC_STAT = Path("/proc/stat")
-
-
-def read_proc_stat(path: Path | None = None) -> dict[str, tuple[int, int]] | None:
-    path = path or PROC_STAT
-    if not path.exists():
+def read_proc_stat() -> dict[str, tuple[int, int]] | None:
+    """(busy, total) CPU time since boot, for all cores ("cpu") and each one ("cpu0").
+    None where the system has no /proc/stat."""
+    if not PROC_STAT.exists():
         return None
     out = {}
-    for line in path.read_text().splitlines():
+    for line in PROC_STAT.read_text().splitlines():
         name, *fields = line.split()
-        if not name.startswith("cpu"):
-            continue
-        t = [int(x) for x in fields[:8]]
-        out[name] = (sum(t) - t[3] - t[4], sum(t))
+        if name.startswith("cpu"):
+            times = [int(x) for x in fields[:8]]
+            idle, iowait = times[3:5]
+            out[name] = (sum(times) - idle - iowait, sum(times))
     return out
 
 
@@ -90,7 +84,7 @@ def cpu_pct(prev: dict | None, cur: dict | None) -> dict | None:
 
     cores = [pct(n) for n in cur if n != "cpu" and n in prev]
     cores = [c for c in cores if c is not None]
-    return {"cpu_pct": pct("cpu"), "busiest_core_pct": max(cores) if cores else None}
+    return {"cpu_pct": pct("cpu"), "busiest_core_pct": max(cores, default=None)}
 
 
 def summarise_tooling(rows: list[dict]) -> dict | None:
@@ -103,7 +97,7 @@ def summarise_tooling(rows: list[dict]) -> dict | None:
         "samples": len(rows),
         "cpu_pct_mean": round(sum(total) / len(total), 1),
         "cpu_pct_max": max(total),
-        "busiest_core_pct_max": max(cores) if cores else None,
+        "busiest_core_pct_max": max(cores, default=None),
     }
 
 
@@ -115,6 +109,7 @@ def sample(es) -> dict:
 
 
 def summarise(samples: list[dict]) -> dict:
+    """Per node, the mean and highest gauges and how much each counter grew"""
     per_node: dict[str, list[dict]] = {}
     for s in samples:
         for name, raw in s.get("nodes", {}).items():
@@ -123,17 +118,17 @@ def summarise(samples: list[dict]) -> dict:
     for name, rows in per_node.items():
         node = {"samples": len(rows)}
         for k in ("cpu_os_pct", "cpu_es_pct"):
-            vals = [r[k] for r in rows if r.get(k) is not None]
-            node[f"{k}_mean"] = round(sum(vals) / len(vals), 1) if vals else None
-            node[f"{k}_max"] = max(vals) if vals else None
+            values = [r[k] for r in rows if r.get(k) is not None]
+            node[f"{k}_mean"] = round(sum(values) / len(values), 1) if values else None
+            node[f"{k}_max"] = max(values, default=None)
         heap = [r["heap_used_pct"] for r in rows if r.get("heap_used_pct") is not None]
-        node["heap_used_pct_max"] = max(heap) if heap else None
+        node["heap_used_pct_max"] = max(heap, default=None)
         first, last = rows[0], rows[-1]
         for k in COUNTERS:
-            a, b = first.get(k), last.get(k)
-            node[f"{k}_total"] = (
-                b - a if a is not None and b is not None and b >= a else None
-            )
+            start, end = first.get(k), last.get(k)
+            # A counter that fell was reset by a restart, so its growth is unknown
+            known = start is not None and end is not None and end >= start
+            node[f"{k}_total"] = end - start if known else None
         out[name] = node
     return out
 

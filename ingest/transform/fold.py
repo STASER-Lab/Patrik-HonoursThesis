@@ -9,8 +9,9 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
+from ingest.common import get
+
 from .bots import is_bot_account
-from .validate import get
 
 ENTITIES = (
     "repository",
@@ -133,31 +134,31 @@ class Folder:
         )
 
     def add(self, ev: dict) -> None:
-        t, pl = ev["type"], ev["payload"]
+        event_type, payload = ev["type"], ev["payload"]
         version: Version = (ev["created_at"], int(ev["id"]))
         rid = self._repository(ev, version)
         self._person(ev["actor"], version)
 
-        if t == "IssuesEvent":
-            self._issue_snapshot(rid, pl["issue"], version)
+        if event_type == "IssuesEvent":
+            self._issue_snapshot(rid, payload["issue"], version)
 
-        elif t == "PullRequestEvent":
-            self._pr_snapshot(rid, pl["pull_request"], version)
+        elif event_type == "PullRequestEvent":
+            self._pr_snapshot(rid, payload["pull_request"], version)
 
-        elif t == "IssueCommentEvent":
-            issue = pl["issue"]
+        elif event_type == "IssueCommentEvent":
+            issue = payload["issue"]
             # Comments on PRs arrive as IssueCommentEvent with issue.pull_request set
             if issue.get("pull_request"):
                 parent_type, parent = "pr", self._pr_snapshot(rid, issue, version)
             else:
                 parent_type, parent = "issue", self._issue_snapshot(rid, issue, version)
             self._comment(
-                rid, pl["comment"], "issue_comment", parent_type, parent, version
+                rid, payload["comment"], "issue_comment", parent_type, parent, version
             )
 
-        elif t == "PullRequestReviewEvent":
-            parent = self._pr_snapshot(rid, pl["pull_request"], version)
-            r = pl["review"]
+        elif event_type == "PullRequestReviewEvent":
+            parent = self._pr_snapshot(rid, payload["pull_request"], version)
+            r = payload["review"]
             # A review can appear again with a new state (e.g. dismissed), so the
             # latest event wins, as for issues and PRs, whatever the file order
             self._upsert(
@@ -175,6 +176,8 @@ class Folder:
                 },
             )
 
-        elif t == "PullRequestReviewCommentEvent":
-            parent = self._pr_snapshot(rid, pl["pull_request"], version)
-            self._comment(rid, pl["comment"], "review_comment", "pr", parent, version)
+        elif event_type == "PullRequestReviewCommentEvent":
+            parent = self._pr_snapshot(rid, payload["pull_request"], version)
+            self._comment(
+                rid, payload["comment"], "review_comment", "pr", parent, version
+            )

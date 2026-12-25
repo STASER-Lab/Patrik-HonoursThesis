@@ -33,15 +33,15 @@ _LINK = re.compile(
 
 
 def find_references(body: str | None) -> list[tuple[str, str | None, int]]:
+    """Each closing reference as (keyword, repository if named, number)"""
     if not body:
         return []
     out = []
     for m in _LINK.finditer(body):
-        kw = KEYWORDS[m.group("kw").lower()]
-        if m.group("url_num"):
-            out.append((kw, m.group("url_repo"), int(m.group("url_num"))))
-        else:
-            out.append((kw, m.group("repo"), int(m.group("num"))))
+        keyword = KEYWORDS[m.group("kw").lower()]
+        repo = m.group("url_repo") or m.group("repo")
+        number = int(m.group("url_num") or m.group("num"))
+        out.append((keyword, repo, number))
     return out
 
 

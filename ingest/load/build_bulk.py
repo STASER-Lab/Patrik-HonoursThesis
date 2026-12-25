@@ -12,6 +12,7 @@ from collections import defaultdict
 from collections.abc import Callable, Iterable, Iterator
 from pathlib import Path
 
+from ingest.cli import add_buckets, check_buckets
 from ingest.paths import tier_dir
 
 from .mappings import LAYOUTS, S2_COPIED, S2_LINK_COPIED
@@ -92,9 +93,9 @@ def documents(
     """Yield (entity, document id, document) for one layout.
 
     Document ids are the records' natural keys, so loading twice overwrites rather
-    than duplicates. S2 and S3 hold every issue and PR of a bucket in memory. With
-    buckets > 1 the linked entities are first spilled by repo_id to a temporary folder
-    in `work` and each bucket is built alone.
+    than duplicates. S2 holds every issue and PR of a bucket in memory, and S3 all their
+    children. With buckets > 1 the linked entities are first spilled by repo_id to a
+    temporary folder in `work` and each bucket is built alone.
     """
     if layout not in LAYOUTS:
         raise ValueError(layout)
@@ -108,63 +109,56 @@ def documents(
     if layout in ("s1", "s4"):
         return
 
+    linked = _s2_linked if layout == "s2" else _s3_linked
     if buckets == 1:
-        yield from _linked(layout, lambda e: read_records(records_dir, e))
+        yield from linked(lambda e: read_records(records_dir, e))
         return
     if work is None:
         raise ValueError("buckets > 1 needs a work directory")
     with tempfile.TemporaryDirectory(prefix="buckets-", dir=work) as tmp:
         for bucket in spill(records_dir, Path(tmp), buckets):
-            yield from _linked(layout, lambda e, b=bucket: read_bucket(b, e))
+            yield from linked(lambda e, b=bucket: read_bucket(b, e))
             shutil.rmtree(bucket)
 
 
-def _linked(
-    layout: str, read: Callable[[str], Iterator[dict]]
-) -> Iterator[tuple[str, str, dict]]:
-    """S2 or S3 documents for issues, PRs and their children from one source."""
+def _s2_linked(read: Callable[[str], Iterator[dict]]) -> Iterator[tuple]:
     issues = {r["issue_key"]: r for r in read("issue")}
     prs = {r["pr_key"]: r for r in read("pull_request")}
-
-    if layout == "s2":
-        for entity, table in (("issue", issues), ("pull_request", prs)):
-            for k, r in table.items():
-                yield entity, k, r
-        for c in read("comment"):
-            parent = (prs if c["parent_type"] == "pr" else issues)[c["parent_key"]]
-            yield "comment", str(c["comment_id"]), copy_parent(c, parent)
-        for rv in read("review"):
-            yield "review", str(rv["review_id"]), copy_parent(rv, prs[rv["pr_key"]])
-        for link in read("link"):
-            yield (
-                "link",
-                link["link_key"],
-                copy_link_parents(
-                    link, prs[link["pr_key"]], issues.get(link["issue_key"])
-                ),
-            )
-        return
-
-    comments, reviews, links = defaultdict(list), defaultdict(list), defaultdict(list)
+    for k, issue in issues.items():
+        yield "issue", k, issue
+    for k, pr in prs.items():
+        yield "pull_request", k, pr
+    for c in read("comment"):
+        parents = prs if c["parent_type"] == "pr" else issues
+        yield "comment", str(c["comment_id"]), copy_parent(c, parents[c["parent_key"]])
+    for r in read("review"):
+        yield "review", str(r["review_id"]), copy_parent(r, prs[r["pr_key"]])
     for ln in read("link"):
-        links[ln["pr_key"]].append(ln)
+        pr, issue = prs[ln["pr_key"]], issues.get(ln["issue_key"])
+        yield "link", ln["link_key"], copy_link_parents(ln, pr, issue)
+
+
+def _s3_linked(read: Callable[[str], Iterator[dict]]) -> Iterator[tuple]:
+    comments, reviews, links = defaultdict(list), defaultdict(list), defaultdict(list)
     for c in read("comment"):
         comments[c["parent_type"], c["parent_key"]].append(c)
-    for rv in read("review"):
-        reviews[rv["pr_key"]].append(rv)
-    for k, r in issues.items():
-        yield "issue", k, s3_issue(r, comments["issue", k])
-    for k, r in prs.items():
-        yield "pull_request", k, s3_pr(r, comments["pr", k], reviews[k], links[k])
+    for r in read("review"):
+        reviews[r["pr_key"]].append(r)
+    for ln in read("link"):
+        links[ln["pr_key"]].append(ln)
+    for issue in read("issue"):
+        k = issue["issue_key"]
+        yield "issue", k, s3_issue(issue, comments["issue", k])
+    for pr in read("pull_request"):
+        k = pr["pr_key"]
+        yield "pull_request", k, s3_pr(pr, comments["pr", k], reviews[k], links[k])
 
 
 def s3_issue(issue: dict, comments: list[dict]) -> dict:
-    """An S3 issue document. Shared by the batch build and the update replay."""
     return issue | {"comments": sorted(comments, key=lambda x: x["created_at"])}
 
 
 def s3_pr(pr: dict, comments: list, reviews: list, links: list) -> dict:
-    """An S3 pull request document. Shared by the batch build and the update replay."""
     return pr | {
         "comments": sorted(comments, key=lambda x: x["created_at"]),
         "reviews": sorted(reviews, key=lambda x: x["submitted_at"]),
@@ -217,30 +211,16 @@ def write_bulk(
 
 
 def main(argv: list[str] | None = None) -> int:
-    p = argparse.ArgumentParser(description=__doc__)
+    p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("--tier", required=True)
     p.add_argument("--layout", choices=LAYOUTS + ("all",), default="all")
-    p.add_argument(
-        "--buckets",
-        type=int,
-        default=1,
-        help="build S2/S3 in N repository buckets one at a time to bound memory",
-    )
-    p.add_argument(
-        "--work",
-        type=Path,
-        help="existing folder for temporary files (default: the output folder)",
-    )
+    add_buckets(p)
     args = p.parse_args(argv)
-    if args.buckets < 1:
-        p.error("--buckets must be at least 1")
-    if args.work and not args.work.is_dir():
-        p.error(f"--work is not an existing folder: {args.work}")
+    check_buckets(p, args)
     records = tier_dir(args.tier, "records")
     out = tier_dir(args.tier, "bulk")
-    for s in LAYOUTS if args.layout == "all" else (args.layout,):
-        summary = write_bulk(s, records, out, args.buckets, args.work)
-        print(json.dumps(summary))
+    for layout in LAYOUTS if args.layout == "all" else (args.layout,):
+        print(json.dumps(write_bulk(layout, records, out, args.buckets, args.work)))
     return 0
 
 

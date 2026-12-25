@@ -16,12 +16,13 @@ from benchmark.repositories import (
     ReferenceData,
     load_or_pick,
 )
+from ingest.cli import add_layouts
 from ingest.load.connect import client, save_result
-from ingest.load.mappings import LAYOUTS
 from ingest.paths import tier_dir
 
 
 def diff(expected, actual, limit: int = 3) -> str:
+    """How two answers differ, with up to `limit` examples of each kind"""
     if not isinstance(expected, dict) or not isinstance(actual, dict):
         return f"expected {expected!r}, got {actual!r}"
     missing = [k for k in expected if k not in actual]
@@ -38,21 +39,13 @@ def diff(expected, actual, limit: int = 3) -> str:
     return ". ".join(parts)
 
 
-def run_one(q, layout: str, es, tier: str, repo_id: int, expected) -> dict:
+def run_one(query, layout: str, es, tier: str, repo_id: int, expected) -> dict:
     """Status is pass, fail, or limit: the layout hit the ES|QL row limit, so it
     cannot answer exactly."""
     try:
         start = time.perf_counter()
-        actual, requests = getattr(q, layout)(es, tier, repo_id)
+        actual, requests = getattr(query, layout)(es, tier, repo_id)
         ms = round((time.perf_counter() - start) * 1000, 1)
-        if actual == expected:
-            return {"status": "pass", "ms": ms, "requests": requests}
-        return {
-            "status": "fail",
-            "ms": ms,
-            "requests": requests,
-            "diff": diff(expected, actual),
-        }
     except EsqlRowLimit as e:
         return {"status": "limit", "error": str(e)}
     except Exception as e:
@@ -61,6 +54,23 @@ def run_one(q, layout: str, es, tier: str, repo_id: int, expected) -> dict:
             "error": f"{type(e).__name__}: {e}",
             "trace": traceback.format_exc(limit=3),
         }
+    result = {"status": "pass", "ms": ms, "requests": requests}
+    if actual != expected:
+        result |= {"status": "fail", "diff": diff(expected, actual)}
+    return result
+
+
+def report(row: dict) -> None:
+    """Print one result, except for the sample's passes: there are hundreds, and the
+    counts and the file have them"""
+    is_sample = row["repo"] == "sample"
+    if is_sample and row["status"] == "pass":
+        return
+    repo = f"sample {row['repo_id']}" if is_sample else row["repo"]
+    detail = row.get("error") or row.get("diff")
+    detail = detail or f"{row['requests']} req, {row['ms']} ms"
+    status = row["status"].upper()
+    print(f"{status:5} {row['query']} {repo:8} {row['layout']}  {detail}")
 
 
 def to_check(picks: dict) -> list[tuple[str, int]]:
@@ -71,7 +81,7 @@ def to_check(picks: dict) -> list[tuple[str, int]]:
 
 
 def main(argv: list[str] | None = None) -> int:
-    p = argparse.ArgumentParser(description=__doc__)
+    p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("--tier", required=True)
     p.add_argument("--queries", default=",".join([*QUERIES, *WHOLE_TIER]))
     p.add_argument(
@@ -83,7 +93,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument(
         "--repick", action="store_true", help="pick repositories again and save"
     )
-    p.add_argument("--layouts", default=",".join(LAYOUTS))
+    add_layouts(p)
     p.add_argument("--env-file", type=Path)
     args = p.parse_args(argv)
 
@@ -99,28 +109,20 @@ def main(argv: list[str] | None = None) -> int:
     es = client(args.env_file)
 
     results = []
-    for qname in args.queries.split(","):
-        q = importlib.import_module(f"benchmark.queries.{qname}")
-        for label, repo_id in [WHOLE_TIER[qname]] if qname in WHOLE_TIER else repos:
-            expected = q.reference(data, repo_id)
-            for s in args.layouts.split(","):
+    for name in args.queries.split(","):
+        query = importlib.import_module(f"benchmark.queries.{name}")
+        for label, repo_id in [WHOLE_TIER[name]] if name in WHOLE_TIER else repos:
+            expected = query.reference(data, repo_id)
+            for layout in args.layouts:
                 row = {
-                    "query": qname,
+                    "query": name,
                     "repo": label,
                     "repo_id": repo_id,
-                    "layout": s,
-                    **run_one(q, s, es, args.tier, repo_id, expected),
+                    "layout": layout,
+                    **run_one(query, layout, es, args.tier, repo_id, expected),
                 }
                 results.append(row)
-                if label == "sample" and row["status"] == "pass":
-                    continue  # hundreds of lines. The counts and the file have them
-                detail = (
-                    row.get("error")
-                    or row.get("diff")
-                    or f"{row['requests']} req, {row['ms']} ms"
-                )
-                name = f"{label} {repo_id}" if label == "sample" else label
-                print(f"{row['status'].upper():5} {qname} {name:8} {s}  {detail}")
+                report(row)
 
     counts = {
         k: sum(r["status"] == k for r in results) for k in ("pass", "fail", "limit")

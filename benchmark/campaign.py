@@ -4,18 +4,11 @@ over several repetitions.
 Every result goes to one folder of its own, data/results/<tier>-<name>/, through
 HONS_RESULTS_DIR, so `benchmark.analyse` reads exactly this campaign. The first
 failing step stops the campaign and prints its command. --resume continues it, on the
-same cluster only: results from before and after a change would be mixed. Within each
-repetition the layouts are rotated, as in Rally's params, so no layout always goes
-first.
+same cluster only: results from before and after a change would be mixed.
 
-After the loads, measure_storage merges every index to one segment per shard, and the
-base- copies are made from that. Otherwise the number of segments a load happens to
-leave would change query times.
-Each repetition starts by resetting every layout to a fresh clone of its base- copy.
-Then it runs Rally latency, Rally throughput per layout (so the monitor's numbers belong
-to one layout) and, last, the replays, because they change the indexes. A replay that is
-not recorded comes before the first timed one, which would otherwise be slower. A
-campaign leaves replayed indexes behind: the base- copies hold the 2024 state.
+Within each repetition the layouts are rotated, so no layout always goes first. The
+replays come last, because they change the indexes. A campaign leaves replayed indexes
+behind: the base- copies hold the 2024 state.
 """
 
 from __future__ import annotations
@@ -29,11 +22,19 @@ import sys
 from pathlib import Path
 
 from benchmark.rally.params import rotated
-from ingest.load.mappings import LAYOUTS
+from ingest.cli import add_layouts
 from ingest.paths import DATA, tier_dir
 
 PY = [sys.executable, "-m"]
 PROGRESS = "campaign.json"
+
+
+def _on_layout(module: str, layout: str, tier: str, *options: str) -> list[str]:
+    return [*PY, module, "--layout", layout, "--tier", tier, *options]
+
+
+def _on_tier(module: str, tier: str, *options: str) -> list[str]:
+    return [*PY, module, "--tier", tier, *options]
 
 
 def _monitored(label: str, command: list[str]) -> list[str]:
@@ -41,18 +42,26 @@ def _monitored(label: str, command: list[str]) -> list[str]:
 
 
 def _reset(layout: str, tier: str, replicas: int) -> list[str]:
-    cmd = [*PY, "benchmark.replay.reset", "--layout", layout, "--tier", tier]
-    return [*cmd, "--replicas", str(replicas)]
+    return _on_layout(
+        "benchmark.replay.reset", layout, tier, "--replicas", str(replicas)
+    )
 
 
-def _params(folder: Path, r: int) -> Path:
-    return folder / f"rally-params-r{r}.json"
+def _race(folder: Path, name: str, repetition: int, *options: str) -> list[str]:
+    label = f"rally-{name}-r{repetition}"
+    params, report = _params(folder, repetition), folder / f"{label}.md"
+    race = ["bash", "benchmark/rally/race.sh", str(params), str(report)]
+    return _monitored(label, [*race, *options])
 
 
-def _race(folder: Path, name: str, r: int, *options: str) -> list[str]:
-    report = folder / f"rally-{name}-r{r}.md"
-    race = ["bash", "benchmark/rally/race.sh", str(_params(folder, r)), str(report)]
-    return _monitored(f"rally-{name}-r{r}", [*race, *options])
+def _params(folder: Path, repetition: int) -> Path:
+    return folder / f"rally-params-r{repetition}.json"
+
+
+def _copy_to_scratch(kind: str, layout: str, tier: str, scratch: Path) -> list[str]:
+    source = tier_dir(tier, kind) / layout
+    copy = tier_dir(tier, kind, scratch) / layout
+    return ["rsync", "-a", "--delete", "--mkpath", f"{source}/", f"{copy}/"]
 
 
 def plan(
@@ -63,59 +72,60 @@ def plan(
     loads: int = 0,
     prepare: bool = True,
     batch_events: int = 1000,
-    params_args: list[str] = (),
+    params_args: list[str] | None = None,
     shards: int | None = None,
     replicas: int = 0,
     load_clients: int = 16,
     replay: bool = True,
     scratch: Path | None = None,
 ) -> list[list[str]]:
+    """Every command of the campaign, in order"""
     names = ",".join(layouts)
-    steps: list[list[str]] = []
     data = ["--data", str(scratch or DATA)]
-    if scratch:
-        # Before anything is timed or monitored
-        for kind in ["bulk"] * bool(loads) + ["replay"] * replay:
-            for s in layouts:
-                source, copy = (tier_dir(tier, kind, d) / s for d in (DATA, scratch))
-                steps.append(
-                    ["rsync", "-a", "--delete", "--mkpath", f"{source}/", f"{copy}/"]
-                )
+    steps: list[list[str]] = []
+
+    # Before anything is timed or monitored
+    if scratch and loads:
+        steps += [_copy_to_scratch("bulk", s, tier, scratch) for s in layouts]
+    if scratch and replay:
+        steps += [_copy_to_scratch("replay", s, tier, scratch) for s in layouts]
+
+    load_options = ["--shards", str(shards), "--replicas", str(replicas)]
+    load_options += ["--clients", str(load_clients), *data, "--recreate"]
     for n in range(loads):
         for s in rotated(layouts, n):
-            load = [*PY, "ingest.load.index_bulk", "--layout", s, "--tier", tier]
-            load += ["--shards", str(shards), "--replicas", str(replicas)]
-            load += ["--clients", str(load_clients), *data]
-            steps.append(_monitored(f"load-{s}-l{n}", [*load, "--recreate"]))
+            load = _on_layout("ingest.load.index_bulk", s, tier, *load_options)
+            steps.append(_monitored(f"load-{s}-l{n}", load))
+
     if prepare:
-        steps.append(
-            [*PY, "benchmark.measure_storage", "--tier", tier, "--layouts", names]
-        )
+        # Merges every index to one segment per shard, before the base- copies are made.
+        # Otherwise the segments a load happens to leave would change query times
+        steps.append(_on_tier("benchmark.measure_storage", tier, "--layouts", names))
+        # The loads replaced the indexes, so older base- copies are stale
+        options = ["--prepare", "--recreate"] if loads else ["--prepare"]
         for s in layouts:
-            copy = [*PY, "benchmark.replay.reset", "--layout", s, "--tier", tier]
-            # The loads replaced the indexes, so older base- copies are stale
-            steps.append([*copy, "--prepare", *(["--recreate"] if loads else [])])
+            steps.append(_on_layout("benchmark.replay.reset", s, tier, *options))
+
     for r in range(repetitions):
         if r == 0 or replay:  # reads leave the indexes as they were
             steps += [_reset(s, tier, replicas) for s in layouts]
         if r == 0:
-            steps.append(
-                [*PY, "benchmark.check_answers", "--tier", tier, "--layouts", names]
-            )
-        steps.append(
-            [*PY, "benchmark.rally.params", "--tier", tier, "--repetition", str(r)]
-            + ["--layouts", names, "--out", str(_params(folder, r)), *params_args]
-        )
+            steps.append(_on_tier("benchmark.check_answers", tier, "--layouts", names))
+        rally_options = ["--repetition", str(r), "--layouts", names]
+        rally_options += ["--out", str(_params(folder, r)), *(params_args or ())]
+        steps.append(_on_tier("benchmark.rally.params", tier, *rally_options))
         steps.append(_race(folder, "latency", r, "--challenge=latency"))
+        # One race per layout, so that the monitor's numbers belong to one layout
         for s in rotated(layouts, r):
-            only = f"--include-tasks=mix-{s}"
-            steps.append(
-                _race(folder, f"throughput-{s}", r, "--challenge=throughput", only)
-            )
-        for i, s in enumerate(rotated(layouts, r) if replay else ()):
-            run = [*PY, "benchmark.replay.run", "--layout", s, "--tier", tier]
-            run += ["--batch-events", str(batch_events), "--repetition", str(r), *data]
-            if r == i == 0:
+            only = ["--challenge=throughput", f"--include-tasks=mix-{s}"]
+            steps.append(_race(folder, f"throughput-{s}", r, *only))
+        if not replay:
+            continue
+        replay_options = ["--batch-events", str(batch_events), "--repetition", str(r)]
+        for i, s in enumerate(rotated(layouts, r)):
+            run = _on_layout("benchmark.replay.run", s, tier, *replay_options, *data)
+            if r == 0 and i == 0:
+                # A cluster's first replay is slower, so one goes unrecorded
                 steps += [[*run, "--warm-up"], _reset(s, tier, replicas)]
             steps.append(_monitored(f"replay-{s}-r{r}", run))
     return steps
@@ -142,9 +152,11 @@ def _resume(folder: Path, steps: list[list[str]], plan: list[str]) -> int:
     if done == len(steps):
         sys.exit("This campaign is already complete")
     known = {*progress["files"], PROGRESS}
-    for p in [p for p in folder.iterdir() if p.is_file() and p.name not in known]:
-        (folder / "incomplete").mkdir(exist_ok=True)
-        p.replace(folder / "incomplete" / p.name)
+    incomplete = folder / "incomplete"
+    for path in list(folder.iterdir()):
+        if path.is_file() and path.name not in known:
+            incomplete.mkdir(exist_ok=True)
+            path.replace(incomplete / path.name)
     return done
 
 
@@ -153,7 +165,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--tier", required=True)
     p.add_argument("--name", required=True, help="campaign name, e.g. c1")
     p.add_argument("--repetitions", type=int, default=5)
-    p.add_argument("--layouts", default=",".join(LAYOUTS))
+    add_layouts(p)
     p.add_argument("--loads", type=int, default=0, help="timed loads before the runs")
     p.add_argument(
         "--shards",
@@ -204,7 +216,7 @@ def main(argv: list[str] | None = None) -> int:
     steps = plan(
         args.tier,
         folder,
-        tuple(args.layouts.split(",")),
+        args.layouts,
         args.repetitions,
         loads=args.loads,
         prepare=not args.skip_prepare,
@@ -245,7 +257,7 @@ def main(argv: list[str] | None = None) -> int:
         _save_progress(folder, commands, i)
     print(
         f"\nDone. Next: python -m benchmark.analyse {folder} --tier {args.tier} "
-        f"--layouts {args.layouts}"
+        f"--layouts {','.join(args.layouts)}"
     )
     return 0
 

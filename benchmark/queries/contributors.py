@@ -7,12 +7,25 @@ from __future__ import annotations
 from collections import defaultdict
 
 from .common import (
+    HUMAN,
+    all_of,
+    composite,
     composite_all,
+    in_repo,
     in_window,
     index_name,
+    index_names,
     parse_time,
     window_filter,
 )
+
+# The field that says when each kind of record was written
+WRITTEN_AT = {
+    "issue": "created_at",
+    "pull_request": "created_at",
+    "comment": "created_at",
+    "review": "submitted_at",
+}
 
 
 def epoch(value) -> int:
@@ -22,64 +35,44 @@ def epoch(value) -> int:
     return int(parse_time(value).timestamp())
 
 
-def _add(times: dict, rec: dict, field: str = "created_at") -> None:
-    if not rec["author_is_bot"] and in_window(rec[field]):
-        times[rec["author_id"]].add(epoch(rec[field]))
-
-
 def _finish(times: dict) -> dict:
     return {p: sorted(t) for p, t in times.items()}
 
 
 def reference(data, repo_id: int) -> dict:
     times: dict = defaultdict(set)
-    for entity, field in (
-        ("issue", "created_at"),
-        ("pull_request", "created_at"),
-        ("comment", "created_at"),
-        ("review", "submitted_at"),
-    ):
+    for entity, field in WRITTEN_AT.items():
         for r in data.records(entity, repo_id):
-            _add(times, r, field)
+            if not r["author_is_bot"] and in_window(r[field]):
+                times[r["author_id"]].add(epoch(r[field]))
     return _finish(times)
 
 
-def flat_indexes(es, layout: str, tier: str, repo_id: int):
+def _collect(times: dict, buckets: list[dict]) -> None:
+    for b in buckets:
+        times[b["key"]["who"]].add(epoch(b["key"]["t"]))
+
+
+def flat_indexes(es, layout: str, tier: str, repo_id: int) -> tuple[dict, int]:
     """For layouts with one index per entity: S1 and S2"""
     times: dict = defaultdict(set)
     requests = 0
-    created = ",".join(
-        index_name(layout, tier, e) for e in ("issue", "pull_request", "comment")
-    )
     for index, field in (
-        (created, "created_at"),
+        (index_names(layout, tier, "issue", "pull_request", "comment"), "created_at"),
         (index_name(layout, tier, "review"), "submitted_at"),
     ):
         buckets, n = composite_all(
             es,
             index,
-            {
-                "bool": {
-                    "filter": [
-                        {"term": {"repo_id": repo_id}},
-                        {"term": {"author_is_bot": False}},
-                        window_filter(field),
-                    ]
-                }
-            },
-            [
-                {"who": {"terms": {"field": "author_id"}}},
-                {"t": {"terms": {"field": field}}},
-            ],
-            {},
+            all_of(in_repo(repo_id), HUMAN, window_filter(field)),
+            {"who": "author_id", "t": field},
         )
         requests += n
-        for b in buckets:
-            times[b["key"]["who"]].add(epoch(b["key"]["t"]))
+        _collect(times, buckets)
     return _finish(times), requests
 
 
-def nested(es, tier: str, repo_id: int, page: int = 1000):
+def nested(es, tier: str, repo_id: int, page: int = 1000) -> tuple[dict, int]:
     """For S3, where comments and reviews are nested in their parent. One request
     aggregates all three, and is repeated only for those with more pages."""
     fields = {"own": "created_at", "comments": "created_at", "reviews": "submitted_at"}
@@ -88,19 +81,16 @@ def nested(es, tier: str, repo_id: int, page: int = 1000):
     after: dict = dict.fromkeys(fields)
     while after:
         resp = es.search(
-            index=",".join(
-                index_name("s3", tier, e) for e in ("issue", "pull_request")
-            ),
+            index=index_names("s3", tier, "issue", "pull_request"),
             size=0,
-            query={"term": {"repo_id": repo_id}},
+            query=in_repo(repo_id),
             aggs={k: _nested_agg(k, fields[k], after[k], page) for k in after},
         )
         requests += 1
         more = {}
         for k in after:
             found = resp["aggregations"][k]["human"]["c"]
-            for b in found["buckets"]:
-                times[b["key"]["who"]].add(epoch(b["key"]["t"]))
+            _collect(times, found["buckets"])
             if len(found["buckets"]) == page:
                 more[k] = found["after_key"]
         after = more
@@ -110,29 +100,16 @@ def nested(es, tier: str, repo_id: int, page: int = 1000):
 def _nested_agg(path: str, field: str, after: dict | None, page: int) -> dict:
     """Each human's activity times in the issues and PRs themselves ("own") or in the
     children nested under `path`"""
-    prefix = "" if path == "own" else f"{path}."
-    composite = {
-        "size": page,
-        "sources": [
-            {"who": {"terms": {"field": f"{prefix}author_id"}}},
-            {"t": {"terms": {"field": f"{prefix}{field}"}}},
-        ],
-    }
-    if after:
-        composite["after"] = after
+    if path == "own":
+        prefix, scope = "", {"filter": {"match_all": {}}}
+    else:
+        prefix, scope = f"{path}.", {"nested": {"path": path}}
+    keys = {"who": f"{prefix}author_id", "t": f"{prefix}{field}"}
     human = {
-        "filter": {
-            "bool": {
-                "filter": [
-                    {"term": {f"{prefix}author_is_bot": False}},
-                    window_filter(f"{prefix}{field}"),
-                ]
-            }
-        },
-        "aggs": {"c": {"composite": composite}},
+        "filter": all_of(
+            {"term": {f"{prefix}author_is_bot": False}},
+            window_filter(f"{prefix}{field}"),
+        ),
+        "aggs": {"c": {"composite": composite(keys, page, after)}},
     }
-    # Both kinds hold {"human": ...}: every document matches, or its nested children
-    scope = (
-        {"filter": {"match_all": {}}} if path == "own" else {"nested": {"path": path}}
-    )
     return scope | {"aggs": {"human": human}}

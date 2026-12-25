@@ -5,7 +5,8 @@ from __future__ import annotations
 from collections import Counter
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any
+
+from ingest.common import get
 
 TS_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
 
@@ -32,12 +33,6 @@ REQUIRED: dict[str, list[str]] = {
     ],
     "PullRequestReviewCommentEvent": [*_COMMON, *_PR_REF, *_COMMENT],
 }
-
-
-def get(obj: Any, dotted: str) -> Any:
-    for key in dotted.split("."):
-        obj = obj.get(key) if isinstance(obj, dict) else None
-    return obj
 
 
 def check(event: dict) -> str | None:

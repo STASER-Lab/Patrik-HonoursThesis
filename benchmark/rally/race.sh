@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bash
 # Run one Rally race against the cluster, with the connection settings from ~/es.env.
 set -euo pipefail
 

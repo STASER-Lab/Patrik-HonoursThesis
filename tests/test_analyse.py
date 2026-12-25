@@ -5,6 +5,10 @@ import pytest
 from benchmark import analyse
 
 
+def _write(folder, name, data):
+    (folder / name).write_text(json.dumps(data))
+
+
 def race(rows):
     """rows: (task, p50, p90, p99) for latency, or ("mix-sN", ops/s)"""
     ops = []
@@ -136,10 +140,6 @@ def test_storage_divides_every_layout_by_the_same_raw_size():
     }
     s = analyse.storage_summary({"raw_mb": 1000, "layouts": layouts})
     assert (s["s1"]["ratio_to_raw"], s["s2"]["ratio_to_raw"]) == (0.07, 0.08)
-
-
-def _write(folder, name, data):
-    (folder / name).write_text(json.dumps(data))
 
 
 def test_collect_refuses_two_results_for_one_run(tmp_path):

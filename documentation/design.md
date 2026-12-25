@@ -79,6 +79,8 @@ With the bulk files built, `index_bulk.py` creates one layout's indexes from `ma
 
 `connect.py` supports every tool that talks to Elasticsearch. It connects through the Python client using environment variables or an elastic-start-local `.env` file, and it saves each result file together with the environment it ran in (Elasticsearch and Python versions, host and time), so results from different machines can be compared.
 
+Three small modules in `ingest/` are shared by every command, the benchmark's included: `paths.py` (where each tier's files live), `cli.py` (command-line options that several commands take) and `common.py` (helpers such as reading a bulk response's errors).
+
 ## Benchmark
 
 Once the layouts are loaded into Elasticsearch, the benchmark component evaluates them.
@@ -114,7 +116,7 @@ The benchmark revolves around nine queries, defined in `benchmark/queries/`. Q1 
 
 Together they cover six kinds of access: a single entity (Q1), one hop from a parent to its children (Q2, Q3), a person's history (Q4, Q5), links between entities (Q6, Q7), full-text search in the children (Q8), and a join over every repository (Q9). Titles and bodies are most of the stored data, so without Q8 the benchmark would pay for indexing text that no query searches.
 
-Each query has a Python reference that computes the answer straight from the records, plus one implementation per layout using the Elasticsearch Query DSL or ES\|QL. Every layout must return exactly the reference answer. `common.py` holds helpers shared by several queries, such as the query window (2024) and pagination. `contributors.py` collects each person's activity times in a repository, which the first-time contributor queries build on.
+Each query has a Python reference that computes the answer straight from the records, plus one implementation per layout using the Elasticsearch Query DSL or ES\|QL. Every layout must return exactly the reference answer. `common.py` holds helpers shared by several queries, such as the query window (2024), filters and pagination. `contributors.py` collects each person's activity times in a repository, which the first-time contributor queries build on.
 
 ### Tools
 

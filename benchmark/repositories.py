@@ -1,10 +1,9 @@
 """Reference data, and the fixed repositories the queries ask about.
 
-Latency is timed on a small, a median and a large repository. Throughput draws from a
-random sample. Both are picked once, from the 10 GB tier, and asked about again in the
-larger tiers, which hold the same repositories. A change between tiers then comes from
-the data around a repository, not from asking about another one. Each larger tier adds
-its own largest repository, which shows the effect of a repository's size.
+Latency is timed on a small, a median and a large repository, and throughput on a
+random sample. Both are picked once, from the 10 GB tier, and used again in the larger
+tiers, so a change between tiers comes from the data around a repository. Each larger
+tier adds its own largest repository.
 """
 
 from __future__ import annotations
@@ -13,6 +12,7 @@ import importlib
 import json
 import random
 import shutil
+import sys
 import tempfile
 from collections import defaultdict
 from collections.abc import Callable, Iterator
@@ -97,7 +97,7 @@ def eligible_repos(
     """The repositories that are informative for every query, fewest events first. By
     default, the number of buckets follows the size of the records."""
     candidates = _link_candidates(records_dir)
-    mods = [importlib.import_module(f"benchmark.queries.{q}") for q in QUERIES]
+    queries = [importlib.import_module(f"benchmark.queries.{q}") for q in QUERIES]
     eligible = []
     for repo_ids, data in _candidate_data(
         records_dir, candidates, buckets or _bucket_count(records_dir)
@@ -105,7 +105,7 @@ def eligible_repos(
         eligible += [
             r
             for r in repo_ids
-            if all(m.informative(m.reference(data, r)) for m in mods)
+            if all(q.informative(q.reference(data, r)) for q in queries)
         ]
         del data  # or it stays in memory while the next bucket is read
     if not eligible:
@@ -149,7 +149,7 @@ def saved_repos(tier: str) -> dict:
     needed = (SHARED_TIER, tier) if tier in LARGER_TIERS else (tier,)
     for t in needed:
         if t not in saved:
-            raise SystemExit(f"No repositories picked for {t}: run check_answers on it")
+            sys.exit(f"No repositories picked for {t}: run check_answers on it")
     first = saved[needed[0]]
     repos = dict(first["repos"])
     if tier in LARGER_TIERS:
@@ -164,7 +164,7 @@ def load_or_pick(tier: str, records_dir: Path, repick: bool = False) -> dict:
     keep every run on the same repositories. Repick after the tier's records change."""
     saved = _read_saved()
     if tier in LARGER_TIERS and SHARED_TIER not in saved:
-        raise SystemExit(f"Pick the {SHARED_TIER} repositories first: {tier} uses them")
+        sys.exit(f"Pick the {SHARED_TIER} repositories first: {tier} uses them")
     if tier not in saved or repick:
         saved[tier] = pick_repos(tier, records_dir)
         REPOSITORIES_FILE.write_text(json.dumps(saved, indent=2) + "\n")
