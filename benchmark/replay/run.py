@@ -15,9 +15,11 @@ import time
 from collections.abc import Iterator
 from pathlib import Path
 
+from ingest.cli import add_data
+from ingest.common import BULK_ERRORS, bulk_errors, timed_reads
 from ingest.load.connect import client, save_result
 from ingest.load.mappings import LAYOUTS
-from ingest.paths import DATA, tier_dir, timed_reads
+from ingest.paths import tier_dir
 
 from .reset import BASE
 
@@ -39,22 +41,18 @@ def batches(path: Path, batch_events: int) -> Iterator[tuple[list, int]]:
 
 
 def replay(es, path: Path, indexes: list[str], batch_events: int) -> dict:
-    errors, requests = 0, 0
-    first_errors: list = []
-    events = 0
+    events = requests = errors = 0
+    first_errors: list[dict] = []
     waited = [0.0]
     start = time.perf_counter()
     for ops, n in timed_reads(batches(path, batch_events), waited):
         events += n
         if not ops:
             continue
-        resp = es.bulk(operations=ops, filter_path="errors,items.*.error")
+        found = bulk_errors(es.bulk(operations=ops, filter_path=BULK_ERRORS))
         requests += 1
-        for item in resp.get("items", ()):
-            if err := next(iter(item.values())).get("error"):
-                errors += 1
-                if len(first_errors) < 3:
-                    first_errors.append(err)
+        errors += len(found)
+        first_errors = (first_errors + found)[:3]
     refresh_start = time.perf_counter()
     es.indices.refresh(index=",".join(indexes))
     end = time.perf_counter()
@@ -73,12 +71,7 @@ def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("--layout", choices=LAYOUTS, required=True)
     p.add_argument("--tier", required=True)
-    p.add_argument(
-        "--data",
-        type=Path,
-        default=DATA,
-        help="folder holding <tier>/replay, on a fast local disk when timing matters",
-    )
+    add_data(p, "replay")
     p.add_argument("--batch-events", type=int, default=1000)
     p.add_argument("--repetition", type=int, default=0)
     p.add_argument(
@@ -91,8 +84,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.batch_events < 1:
         p.error("--batch-events must be at least 1")
 
-    writes = tier_dir(args.tier, "replay", args.data)
-    derived = json.loads((writes / args.layout / "summary.json").read_text())
+    writes = tier_dir(args.tier, "replay", args.data) / args.layout
+    derived = json.loads((writes / "summary.json").read_text())
     expected = derived["expected_counts"]
     indexes = sorted(expected)
     if not all(i.startswith(f"{args.layout}-{args.tier}-") for i in indexes):
@@ -104,7 +97,7 @@ def main(argv: list[str] | None = None) -> int:
         if now != base:
             sys.exit(f"{i} has {now} docs, {BASE}{i} has {base}: run reset.py first")
 
-    r = replay(es, writes / args.layout / "writes.ndjson", indexes, args.batch_events)
+    r = replay(es, writes / "writes.ndjson", indexes, args.batch_events)
     if args.warm_up:
         print(f"Warm-up: {r['events']:,} events, {r['errors']} errors, nothing saved")
         return 1 if r["errors"] else 0
@@ -115,18 +108,19 @@ def main(argv: list[str] | None = None) -> int:
     count_errors = {i: (counts[i], n) for i, n in expected.items() if counts[i] != n}
 
     # One sender: while it reads the next batch, Elasticsearch has nothing to do
-    s = r["seconds"] - r["read_seconds"]
-    per_event = {k: derived[k] for k in ("ops", "docs", "bytes")}
+    sending = r["seconds"] - r["read_seconds"]
     result = {
         "layout": args.layout,
         "tier": args.tier,
         "repetition": args.repetition,
         "batch_events": args.batch_events,
         **r,
-        "events_per_s": round(r["events"] / s, 1) if s else None,
-        "ops_per_s": round(per_event["ops"] / s, 1) if s else None,
-        "docs_per_s": round(per_event["docs"] / s, 1) if s else None,
-        "source_mb_per_s": round(per_event["bytes"] / 1e6 / s, 2) if s else None,
+        "events_per_s": round(r["events"] / sending, 1) if sending else None,
+        "ops_per_s": round(derived["ops"] / sending, 1) if sending else None,
+        "docs_per_s": round(derived["docs"] / sending, 1) if sending else None,
+        "source_mb_per_s": (
+            round(derived["bytes"] / 1e6 / sending, 2) if sending else None
+        ),
         "write_amplification": {
             k: derived[k]
             for k in ("ops_per_event", "docs_per_event", "bytes_per_event")
@@ -138,7 +132,7 @@ def main(argv: list[str] | None = None) -> int:
         f"replay-{args.layout}-{args.tier}-r{args.repetition}", es, result
     )
     print(
-        f"{args.layout}: {r['events']:,} events in {s:.1f} s "
+        f"{args.layout}: {r['events']:,} events in {sending:.1f} s "
         f"({result['events_per_s'] or 0:,} events/s), {r['errors']} errors, "
         f"{len(count_errors)} count mismatches. Results: {path}"
     )

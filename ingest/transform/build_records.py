@@ -12,12 +12,14 @@ from collections import Counter
 from collections.abc import Iterable, Iterator
 from pathlib import Path
 
-from ingest.paths import require_repo_list, tier_dir
+from ingest.cli import add_buckets, check_buckets, read_repo_list, require_repo_list
+from ingest.common import get
+from ingest.paths import tier_dir
 
 from .fold import ENTITIES, Folder
 from .links import add_links
 from .screen import Screen
-from .validate import Validator, get
+from .validate import Validator
 
 
 def accepted(
@@ -58,7 +60,8 @@ def drop_forks(folder: Folder) -> Counter[str]:
 
 
 def fold(events: Iterable[dict]) -> tuple[Folder, dict, Counter[str]]:
-    """Steps 4 and 5. Forks are dropped before linking, so no link enters a fork."""
+    """Steps 4 and 5, as (folder, link counts, fork counts). Forks are
+    dropped before linking, so no link enters a fork."""
     folder = Folder()
     for ev in events:
         folder.add(ev)
@@ -67,6 +70,7 @@ def fold(events: Iterable[dict]) -> tuple[Folder, dict, Counter[str]]:
 
 
 def _authored(folder: Folder) -> Counter[str]:
+    """How many records humans and bots wrote"""
     return Counter(
         "bot" if r["author_is_bot"] else "human"
         for entity in ("issue", "pull_request", "comment", "review")
@@ -160,42 +164,26 @@ def run(
 
 
 def main(argv: list[str] | None = None) -> int:
-    p = argparse.ArgumentParser(description=__doc__)
+    p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("folder", type=Path)
     p.add_argument("--tier", required=True)
     p.add_argument(
         "--repos", type=Path, help="file of repository ids to keep (one per line)"
     )
-    p.add_argument(
-        "--buckets",
-        type=int,
-        default=1,
-        help="fold N repository buckets one at a time to bound memory",
-    )
-    p.add_argument(
-        "--work",
-        type=Path,
-        help="existing folder for temporary files (default: the output folder)",
-    )
+    add_buckets(p)
     args = p.parse_args(argv)
-    if args.buckets < 1:
-        p.error("--buckets must be at least 1")
-    if args.work and not args.work.is_dir():
-        p.error(f"--work is not an existing folder: {args.work}")
+    check_buckets(p, args)
     require_repo_list(p, args.tier, args.repos)
 
     files = sorted(args.folder.glob("*.json.gz"))
     if not files:
-        print(f"No *.json.gz files in {args.folder}", file=sys.stderr)
-        return 1
+        sys.exit(f"No *.json.gz files in {args.folder}")
     out = tier_dir(args.tier, "records")
-    keep = {int(x) for x in args.repos.read_text().split()} if args.repos else None
-
     summary = {
         "files": len(files),
         "repo_list": str(args.repos) if args.repos else None,
         "buckets": args.buckets,
-        **run(files, keep, out, args.buckets, args.work),
+        **run(files, read_repo_list(args.repos), out, args.buckets, args.work),
     }
     text = json.dumps(summary, indent=2)
     (out / "summary.json").write_text(text)

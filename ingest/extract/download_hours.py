@@ -22,6 +22,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import BinaryIO
 
+from ingest.cli import read_repo_list
 from ingest.transform.screen import EVENT_TYPES, TYPE_MARKERS
 
 BASE_URL = "https://data.gharchive.org"
@@ -126,12 +127,12 @@ def download_hour(
 
 
 def append_manifest(manifest: Path, r: Result) -> None:
-    new = not manifest.exists()
+    is_new = not manifest.exists()
     with open(manifest, "a", newline="") as f:
-        w = csv.writer(f)
-        if new:
-            w.writerow(["hour", "file", "status", "bytes", "detail", "logged_at"])
-        w.writerow(
+        writer = csv.writer(f)
+        if is_new:
+            writer.writerow(["hour", "file", "status", "bytes", "detail", "logged_at"])
+        writer.writerow(
             [
                 r.hour.isoformat(),
                 file_name(r.hour),
@@ -181,7 +182,7 @@ def main(argv: list[str] | None = None) -> int:
             print(url_for(h))
         return 0
 
-    repos = {int(x) for x in args.repos.read_text().split()} if args.repos else None
+    repos = read_repo_list(args.repos)
     args.out.mkdir(parents=True, exist_ok=True)
     manifest = args.out / "manifest.csv"
     total, failed = 0, 0

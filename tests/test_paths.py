@@ -6,11 +6,11 @@ import pytest
 
 from benchmark import check_answers
 from benchmark.replay import derive, run, verify
+from ingest.common import timed_reads
 from ingest.load import build_bulk, index_bulk
-from ingest.paths import timed_reads
 from ingest.transform import build_records
 
-from .test_replay import _write_hour, two_repos
+from .factories import two_repos, write_gz
 
 
 @pytest.mark.parametrize("cli", [build_records, derive])
@@ -19,11 +19,13 @@ def test_a_tier_with_a_repository_list_needs_repos(tmp_path, cli, capsys):
         with pytest.raises(SystemExit):
             cli.main([str(tmp_path), "--tier", tier])
         assert f"select/{tier}.txt" in capsys.readouterr().err
-    # Past the check, both commands return 1 because the folder has no hour files
-    assert cli.main([str(tmp_path), "--tier", "dev"]) == 1
+    # Past the check, both commands stop because the folder has no hour files
+    with pytest.raises(SystemExit, match="No .*json.gz files"):
+        cli.main([str(tmp_path), "--tier", "dev"])
     (tmp_path / "ids.txt").write_text("10\n")
     repos = ["--repos", str(tmp_path / "ids.txt")]
-    assert cli.main([str(tmp_path), "--tier", "10gb", *repos]) == 1
+    with pytest.raises(SystemExit, match="No .*json.gz files"):
+        cli.main([str(tmp_path), "--tier", "10gb", *repos])
 
 
 def test_each_tier_uses_only_its_own_folders(tmp_path, monkeypatch):
@@ -34,8 +36,7 @@ def test_each_tier_uses_only_its_own_folders(tmp_path, monkeypatch):
         ("raw", "2024-01-10-10", y24),
         ("raw-2025", "2025-01-10-10", window),
     ):
-        Path("data", folder).mkdir(parents=True)
-        _write_hour(Path("data", folder, f"{hour}.json.gz"), events)
+        write_gz(Path("data", folder, f"{hour}.json.gz"), events)
     Path("b.txt").write_text("10\n")
     for tier, repos in (("a", []), ("b", ["--repos", "b.txt"])):
         assert build_records.main(["data/raw", "--tier", tier, *repos]) == 0

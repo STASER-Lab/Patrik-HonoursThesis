@@ -30,10 +30,6 @@ CLONE_SETTINGS = {
 }
 
 
-def names(layout: str, tier: str) -> list[str]:
-    return list(index_definitions(layout, tier))
-
-
 def _clone(es, source: str, target: str, settings: dict) -> None:
     es.indices.clone(index=source, target=target, settings=settings)
     health = es.cluster.health(index=target, wait_for_status="green", timeout="30m")
@@ -76,7 +72,7 @@ def main(argv: list[str] | None = None) -> int:
     args = p.parse_args(argv)
 
     es = client(args.env_file)
-    indexes = names(args.layout, args.tier)
+    indexes = list(index_definitions(args.layout, args.tier))
     start = time.perf_counter()
     if args.prepare:
         prepare(es, indexes, args.recreate)

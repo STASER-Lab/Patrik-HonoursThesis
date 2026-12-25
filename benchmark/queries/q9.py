@@ -12,11 +12,13 @@ from collections import defaultdict
 from ingest.load.build_bulk import read_records
 
 from .common import (
-    WINDOW_END,
-    WINDOW_START,
+    HUMAN,
+    all_of,
     esql_rows,
+    esql_window,
     in_window,
     index_name,
+    per_month,
     search_all,
     window_filter,
 )
@@ -62,47 +64,36 @@ def informative(answer: dict) -> bool:
 
 _COMMENTS = [
     {"term": {"parent_type": "pr"}},
-    {"term": {"author_is_bot": False}},
-    window_filter(),
+    HUMAN,
+    window_filter("created_at"),
 ]
 
 
-def _per_month(field: str = "created_at") -> dict:
-    return {
-        "date_histogram": {
-            "field": field,
-            "calendar_interval": "month",
-            "format": "yyyy-MM",
-            "min_doc_count": 1,
-        }
-    }
-
-
-def s1(es, tier, repo_id):
+def s1(es, tier: str, repo_id: int) -> tuple[dict, int]:
     """Every comment is counted per month, then the comments on bots' PRs. Those PRs'
     keys are fetched and sent back as filters, as many at once as Elasticsearch
     allows."""
     comments = index_name("s1", tier, "comment")
 
-    def monthly(*filters) -> dict[str, int]:
+    def monthly(*filters: dict) -> dict[str, int]:
         resp = es.search(
             index=comments,
             size=0,
-            query={"bool": {"filter": [*_COMMENTS, *filters]}},
-            aggs={"m": _per_month()},
+            query=all_of(*_COMMENTS, *filters),
+            aggs={"m": per_month("created_at")},
         )
         buckets = resp["aggregations"]["m"]["buckets"]
         return {b["key_as_string"]: b["doc_count"] for b in buckets}
 
-    hits, requests = search_all(
+    prs, requests = search_all(
         es,
         index_name("s1", tier, "pull_request"),
-        {"bool": {"filter": [{"term": {"author_is_bot": True}}]}},
+        all_of({"term": {"author_is_bot": True}}),
         ["pr_key"],
         "pr_key",
         PAGE,
     )
-    keys = [h["_source"]["pr_key"] for h in hits]
+    keys = [p["pr_key"] for p in prs]
     counts = _empty()
     for month, n in monthly().items():
         counts[month]["human"] = n
@@ -116,15 +107,15 @@ def s1(es, tier, repo_id):
     return _shape(counts), requests
 
 
-def s2(es, tier, repo_id):
+def s2(es, tier: str, repo_id: int) -> tuple[dict, int]:
     resp = es.search(
         index=index_name("s2", tier, "comment"),
         size=0,
-        query={"bool": {"filter": _COMMENTS}},
+        query=all_of(*_COMMENTS),
         aggs={
             "opener": {
                 "terms": {"field": "parent_author_is_bot"},
-                "aggs": {"m": _per_month()},
+                "aggs": {"m": per_month("created_at")},
             }
         },
     )
@@ -135,7 +126,7 @@ def s2(es, tier, repo_id):
     return _shape(counts), 1
 
 
-def s3(es, tier, repo_id):
+def s3(es, tier: str, repo_id: int) -> tuple[dict, int]:
     resp = es.search(
         index=index_name("s3", tier, "pull_request"),
         size=0,
@@ -147,15 +138,11 @@ def s3(es, tier, repo_id):
                         "nested": {"path": "comments"},
                         "aggs": {
                             "human": {
-                                "filter": {
-                                    "bool": {
-                                        "filter": [
-                                            {"term": {"comments.author_is_bot": False}},
-                                            window_filter("comments.created_at"),
-                                        ]
-                                    }
-                                },
-                                "aggs": {"m": _per_month("comments.created_at")},
+                                "filter": all_of(
+                                    {"term": {"comments.author_is_bot": False}},
+                                    window_filter("comments.created_at"),
+                                ),
+                                "aggs": {"m": per_month("comments.created_at")},
                             }
                         },
                     }
@@ -170,22 +157,18 @@ def s3(es, tier, repo_id):
     return _shape(counts), 1
 
 
-def s4(es, tier, repo_id):
-    comment = index_name("s4", tier, "comment")
-    pr = index_name("s4", tier, "pull_request")
+def s4(es, tier: str, repo_id: int) -> tuple[dict, int]:
     rows = esql_rows(
         es,
         f"""
-        FROM {comment}
+        FROM {index_name("s4", tier, "comment")}
         | WHERE parent_type == "pr" AND author_is_bot == false
-          AND created_at >= TO_DATETIME("{WINDOW_START}")
-          AND created_at < TO_DATETIME("{WINDOW_END}")
+          AND {esql_window("created_at")}
         | EVAL month = DATE_FORMAT("yyyy-MM", created_at)
         | RENAME parent_key AS pr_key
         | KEEP pr_key, month
-        | LOOKUP JOIN {pr} ON pr_key
-        | STATS n = COUNT(*) BY month, author_is_bot
-        | LIMIT 10000""",
+        | LOOKUP JOIN {index_name("s4", tier, "pull_request")} ON pr_key
+        | STATS n = COUNT(*) BY month, author_is_bot""",
     )
     counts = _empty()
     for r in rows:

@@ -16,7 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
 
 class LayoutClient:
-    """The two client methods the queries use: search and esql.query."""
+    """The two client methods the queries use: search and esql.query"""
 
     def __init__(self, es, loop):
         self._es = es
@@ -66,11 +66,11 @@ class LayoutMix:
 
     def __init__(self, track, params, **kwargs):
         self._params = params
-        self._rng = random.Random(f"{params['seed']}")
+        self._rng = random.Random(str(params["seed"]))
         self.infinite = True
 
     def partition(self, partition_index, total_partitions):
-        part = LayoutMix(None, self._params)
+        part = LayoutMix(track=None, params=self._params)
         part._rng = random.Random(f"{self._params['seed']}-{partition_index}")
         return part
 

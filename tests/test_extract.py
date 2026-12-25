@@ -8,7 +8,7 @@ from datetime import datetime
 from ingest.extract import download_hours as dl
 from ingest.transform.build_records import run as build_records
 
-from .test_transform import pr_opened
+from .factories import in_repo, pr_event
 
 H = datetime(2024, 1, 10, 5)
 
@@ -57,9 +57,7 @@ def test_a_filtered_download_gives_the_same_records(tmp_path, monkeypatch):
     """Only lines the transform would skip are dropped, and the rest are unchanged"""
 
     def event(eid, repo_id, body="x"):
-        e = pr_opened(eid=eid)
-        e["payload"]["pull_request"]["body"] = body
-        return {**e, "repo": {"id": repo_id, "name": f"o/{repo_id}"}}
+        return in_repo(pr_event(eid, body=body), repo_id)
 
     push = {"id": "9", "type": "PushEvent", "repo": {"id": 1, "name": "o/1"}}
     decoy = {**push, "payload": {"text": event(8, 1)}}  # another type's marker inside

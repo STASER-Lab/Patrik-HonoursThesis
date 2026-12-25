@@ -16,6 +16,8 @@ from pathlib import Path
 
 from elasticsearch import Elasticsearch
 
+from ingest.common import get
+
 # Seconds. The client's own default is 10, but a refresh after a large load or a wait
 # for replicas takes minutes, and giving up early would stop a campaign
 REQUEST_TIMEOUT = 3600
@@ -27,26 +29,28 @@ def read_env_file(path: Path) -> dict[str, str]:
     values: dict[str, str] = {}
     for line in path.read_text().splitlines():
         if "=" in line and not line.lstrip().startswith("#"):
-            k, v = line.split("=", 1)
-            values[k.strip()] = v.strip().strip("\"'")
+            name, value = line.split("=", 1)
+            values[name.strip()] = value.strip().strip("\"'")
     # elastic-start-local's .env refers to other entries as ${NAME}
-    for k, v in values.items():
-        for ref, val in values.items():
-            v = v.replace(f"${{{ref}}}", val)
-        values[k] = v
+    for name, value in values.items():
+        for other, other_value in values.items():
+            value = value.replace(f"${{{other}}}", other_value)
+        values[name] = value
     return values
 
 
 def settings_from(env_file: Path | None = None) -> dict[str, str | None]:
     """Environment variables win over the env file. An API key wins over a user and
     password. With neither, the client connects without authentication."""
-    f = read_env_file(env_file) if env_file else {}
+    file = read_env_file(env_file) if env_file else {}
     return {
-        "url": os.getenv("ES_URL") or f.get("ES_LOCAL_URL") or "http://localhost:9200",
-        "api_key": os.getenv("ES_API_KEY") or f.get("ES_LOCAL_API_KEY") or None,
+        "url": os.getenv("ES_URL")
+        or file.get("ES_LOCAL_URL")
+        or "http://localhost:9200",
+        "api_key": os.getenv("ES_API_KEY") or file.get("ES_LOCAL_API_KEY") or None,
         "user": os.getenv("ES_USER") or ("elastic" if env_file else None),
-        "password": os.getenv("ES_PASSWORD") or f.get("ES_LOCAL_PASSWORD") or None,
-        "ca_certs": os.getenv("ES_CA_CERTS") or f.get("ES_CA_CERTS") or None,
+        "password": os.getenv("ES_PASSWORD") or file.get("ES_LOCAL_PASSWORD") or None,
+        "ca_certs": os.getenv("ES_CA_CERTS") or file.get("ES_CA_CERTS") or None,
     }
 
 
@@ -56,24 +60,22 @@ def client(
     connections: int = 10,
 ) -> Elasticsearch:
     """`connections` is how many requests can be open at once and reused after"""
-    s = settings_from(env_file)
-    kw = {"request_timeout": request_timeout, "connections_per_node": connections}
-    if s["ca_certs"]:
-        kw["ca_certs"] = s["ca_certs"]
-    if s["api_key"]:
-        kw["api_key"] = s["api_key"]
-    elif s["user"] and s["password"]:
-        kw["basic_auth"] = (s["user"], s["password"])
-    return Elasticsearch(s["url"], **kw)
+    settings = settings_from(env_file)
+    options = {"request_timeout": request_timeout, "connections_per_node": connections}
+    if settings["ca_certs"]:
+        options["ca_certs"] = settings["ca_certs"]
+    if settings["api_key"]:
+        options["api_key"] = settings["api_key"]
+    elif settings["user"] and settings["password"]:
+        options["basic_auth"] = (settings["user"], settings["password"])
+    return Elasticsearch(settings["url"], **options)
 
 
 def code_version() -> str | None:
     """The commit the code is at, with -dirty if tracked files were changed since"""
-    git = ["git", "-C", str(Path(__file__).parent)]
+    describe = ["git", "describe", "--tags", "--always", "--long", "--dirty"]
     run = subprocess.run(
-        [*git, "describe", "--tags", "--always", "--long", "--dirty"],
-        capture_output=True,
-        text=True,
+        describe, cwd=Path(__file__).parent, capture_output=True, text=True
     )
     return run.stdout.strip() or None
 
@@ -104,14 +106,12 @@ def cluster(es) -> dict:
         "nodes.*.os.cgroup.memory.limit_in_bytes",
     )["nodes"]
     nodes = {}
-    for nid, n in sorted(info.items(), key=lambda kv: kv[1]["name"]):
-        s = stats.get(nid, {})
-        heap = s.get("jvm", {}).get("mem", {}).get("heap_max_in_bytes")
-        limit = (
-            s.get("os", {}).get("cgroup", {}).get("memory", {}).get("limit_in_bytes")
-        )
-        nodes[n["name"]] = {
-            "processors": n.get("os", {}).get("allocated_processors"),
+    for node_id, node in sorted(info.items(), key=lambda kv: kv[1]["name"]):
+        node_stats = stats.get(node_id)
+        heap = get(node_stats, "jvm.mem.heap_max_in_bytes")
+        limit = get(node_stats, "os.cgroup.memory.limit_in_bytes")
+        nodes[node["name"]] = {
+            "processors": get(node, "os.allocated_processors"),
             "heap_max_mb": None if heap is None else round(heap / 2**20),
             "memory_limit_mb": _limit_mb(limit),
         }

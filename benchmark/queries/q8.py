@@ -8,17 +8,20 @@ from __future__ import annotations
 import re
 
 from .common import (
-    WINDOW_END,
-    WINDOW_START,
+    HUMAN,
+    all_of,
     composite_all,
+    distinct,
     esql_rows,
-    in_window,
+    esql_window,
+    human_prs,
+    in_repo,
     index_name,
+    reference_prs,
     search_all,
     share,
     window_filter,
 )
-from .q2 import _pr_filter
 
 WORD = "test"
 
@@ -46,11 +49,7 @@ def _answer(prs: int, mentioning: int) -> dict:
 
 
 def reference(data, repo_id: int) -> dict:
-    prs = {
-        p["pr_key"]
-        for p in data.records("pull_request", repo_id)
-        if in_window(p["created_at"]) and not p["author_is_bot"]
-    }
+    prs = reference_prs(data, repo_id, "created_at")
     mentioning = {
         c["parent_key"]
         for c in data.records("comment", repo_id)
@@ -63,131 +62,103 @@ def informative(answer: dict) -> bool:
     return answer["mentioning"] > 0
 
 
-def s1(es, tier, repo_id):
-    hits, n = search_all(
+def s1(es, tier: str, repo_id: int) -> tuple[dict, int]:
+    found, n1 = search_all(
         es,
         index_name("s1", tier, "pull_request"),
-        _pr_filter(repo_id),
+        human_prs(repo_id, "created_at"),
         ["pr_key"],
         "pr_key",
     )
-    prs = {h["_source"]["pr_key"] for h in hits}
-    buckets, m = composite_all(
+    buckets, n2 = composite_all(
         es,
         index_name("s1", tier, "comment"),
-        {
-            "bool": {
-                "filter": [
-                    {"term": {"repo_id": repo_id}},
-                    {"term": {"parent_type": "pr"}},
-                    {"term": {"author_is_bot": False}},
-                    {"match": {"body": WORD}},
-                ]
-            }
-        },
-        [{"pr": {"terms": {"field": "parent_key"}}}],
-        {},
+        all_of(
+            in_repo(repo_id),
+            {"term": {"parent_type": "pr"}},
+            HUMAN,
+            {"match": {"body": WORD}},
+        ),
+        {"pr": "parent_key"},
     )
-    return _answer(len(prs), len(prs & {b["key"]["pr"] for b in buckets})), n + m
+    prs = {p["pr_key"] for p in found}
+    mentioning = {b["key"]["pr"] for b in buckets} & prs
+    return _answer(len(prs), len(mentioning)), n1 + n2
 
 
-def s2(es, tier, repo_id):
-    pr_idx = index_name("s2", tier, "pull_request")
-    comment_idx = index_name("s2", tier, "comment")
+def s2(es, tier: str, repo_id: int) -> tuple[dict, int]:
+    prs, comments = (index_name("s2", tier, e) for e in ("pull_request", "comment"))
     resp = es.search(
-        index=f"{pr_idx},{comment_idx}",
+        index=f"{prs},{comments}",
         size=0,
-        query={"term": {"repo_id": repo_id}},
+        query=in_repo(repo_id),
         aggs={
             "opened": {
-                "filter": {
-                    "bool": {
-                        "filter": [
-                            {"term": {"_index": pr_idx}},
-                            window_filter(),
-                            {"term": {"author_is_bot": False}},
-                        ]
-                    }
-                }
+                "filter": all_of(
+                    {"term": {"_index": prs}}, window_filter("created_at"), HUMAN
+                )
             },
             "mentioning": {
-                "filter": {
-                    "bool": {
-                        "filter": [
-                            {"term": {"_index": comment_idx}},
-                            {"term": {"parent_type": "pr"}},
-                            window_filter("parent_created_at"),
-                            {"term": {"parent_author_is_bot": False}},
-                            {"term": {"author_is_bot": False}},
-                            {"match": {"body": WORD}},
-                        ]
-                    }
-                },
-                # Kept under search.max_buckets (65,536). A repository with more
-                # matching keys would be undercounted
-                "aggs": {"prs": {"terms": {"field": "parent_key", "size": 65_000}}},
+                "filter": all_of(
+                    {"term": {"_index": comments}},
+                    {"term": {"parent_type": "pr"}},
+                    window_filter("parent_created_at"),
+                    {"term": {"parent_author_is_bot": False}},
+                    HUMAN,
+                    {"match": {"body": WORD}},
+                ),
+                "aggs": {"prs": distinct("parent_key")},
             },
         },
     )
-    a = resp["aggregations"]
-    return _answer(a["opened"]["doc_count"], len(a["mentioning"]["prs"]["buckets"])), 1
+    found = resp["aggregations"]
+    opened = found["opened"]["doc_count"]
+    return _answer(opened, len(found["mentioning"]["prs"]["buckets"])), 1
 
 
-def s3(es, tier, repo_id):
+def s3(es, tier: str, repo_id: int) -> tuple[dict, int]:
+    human_mention = all_of(
+        {"term": {"comments.author_is_bot": False}},
+        {"match": {"comments.body": WORD}},
+    )
     resp = es.search(
         index=index_name("s3", tier, "pull_request"),
         size=0,
         track_total_hits=True,
-        query=_pr_filter(repo_id),
+        query=human_prs(repo_id, "created_at"),
         aggs={
             "mentioning": {
-                "filter": {
-                    "nested": {
-                        "path": "comments",
-                        "query": {
-                            "bool": {
-                                "filter": [
-                                    {"term": {"comments.author_is_bot": False}},
-                                    {"match": {"comments.body": WORD}},
-                                ]
-                            }
-                        },
-                    }
-                }
+                "filter": {"nested": {"path": "comments", "query": human_mention}}
             }
         },
     )
-    prs = resp["hits"]["total"]["value"]
-    return _answer(prs, resp["aggregations"]["mentioning"]["doc_count"]), 1
+    opened = resp["hits"]["total"]["value"]
+    return _answer(opened, resp["aggregations"]["mentioning"]["doc_count"]), 1
 
 
-def s4(es, tier, repo_id):
-    comment = index_name("s4", tier, "comment")
-    pr = index_name("s4", tier, "pull_request")
-    human_prs = (
-        f'author_is_bot == false AND created_at >= TO_DATETIME("{WINDOW_START}") '
-        f'AND created_at < TO_DATETIME("{WINDOW_END}")'
-    )
-    num = esql_rows(
+def s4(es, tier: str, repo_id: int) -> tuple[dict, int]:
+    prs = index_name("s4", tier, "pull_request")
+    human_pr = f"author_is_bot == false AND {esql_window('created_at')}"
+    mentioning = esql_rows(
         es,
         f"""
-        FROM {comment}
-        | WHERE MATCH(body, "{WORD}") AND repo_id == {int(repo_id)}
+        FROM {index_name("s4", tier, "comment")}
+        | WHERE MATCH(body, "{WORD}") AND repo_id == {repo_id}
           AND parent_type == "pr" AND author_is_bot == false
         | RENAME parent_key AS pr_key
         | KEEP pr_key
-        | LOOKUP JOIN {pr} ON pr_key
-        | WHERE {human_prs}
+        | LOOKUP JOIN {prs} ON pr_key
+        | WHERE {human_pr}
         | STATS comments = COUNT(*) BY pr_key
-        | STATS mentioning = COUNT(*)
-        | LIMIT 10000""",
+        | STATS mentioning = COUNT(*)""",
     )
-    den = esql_rows(
+    opened = esql_rows(
         es,
         f"""
-        FROM {pr}
-        | WHERE repo_id == {int(repo_id)} AND {human_prs}
-        | STATS prs = COUNT(*)
-        | LIMIT 10000""",
+        FROM {prs}
+        | WHERE repo_id == {repo_id} AND {human_pr}
+        | STATS prs = COUNT(*)""",
     )
-    return _answer(den[0]["prs"], num[0]["mentioning"] if num else 0), 2
+    return _answer(
+        opened[0]["prs"], mentioning[0]["mentioning"] if mentioning else 0
+    ), 2

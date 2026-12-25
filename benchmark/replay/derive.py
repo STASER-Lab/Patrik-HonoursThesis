@@ -27,6 +27,8 @@ from collections import Counter, defaultdict
 from collections.abc import Iterable, Iterator
 from pathlib import Path
 
+from ingest.cli import add_buckets, check_buckets, read_repo_list, require_repo_list
+from ingest.common import get
 from ingest.load.build_bulk import (
     ID_FIELD,
     LINKED,
@@ -40,14 +42,14 @@ from ingest.load.build_bulk import (
     spill,
 )
 from ingest.load.mappings import LAYOUTS, entity_mappings, index_name
-from ingest.paths import require_repo_list, tier_dir
+from ingest.paths import tier_dir
 from ingest.transform.build_records import accepted
 from ingest.transform.fold import ENTITIES, Folder, key
 from ingest.transform.links import links_for
 from ingest.transform.screen import Screen
-from ingest.transform.validate import Validator, get
+from ingest.transform.validate import Validator
 
-MISSING = object()
+MISSING = object()  # what `old` holds for a record that the event creates
 _USERS = (
     "actor",
     "payload.issue.user",
@@ -61,13 +63,13 @@ _HOUR = re.compile(r"(\d{4}-\d{2}-\d{2})-(\d{1,2})\.json\.gz$")
 def hour_order(files: Iterable[Path]) -> list[Path]:
     """GH Archive hour files in time order (a plain sort puts hour 10 before 2)"""
 
-    def k(p: Path):
-        m = _HOUR.search(p.name)
+    def day_and_hour(path: Path) -> tuple[str, int]:
+        m = _HOUR.search(path.name)
         if not m:
-            raise ValueError(f"not a GH Archive hour file: {p.name}")
+            raise ValueError(f"not a GH Archive hour file: {path.name}")
         return m.group(1), int(m.group(2))
 
-    return sorted(files, key=k)
+    return sorted(files, key=day_and_hour)
 
 
 def events_in_order(
@@ -78,9 +80,8 @@ def events_in_order(
     Folder's version check, exactly as in the batch build."""
     screen, validate = Screen(), Validator()
     for path in hour_order(files):
-        evs = list(accepted([path], keep, screen, validate, counts))
-        evs.sort(key=lambda e: (e["created_at"], int(e["id"])))
-        yield from evs
+        events = accepted([path], keep, screen, validate, counts)
+        yield from sorted(events, key=lambda e: (e["created_at"], int(e["id"])))
     counts["duplicates"] = validate.rejected["duplicate event id"]
     counts["rejected"] = sum(validate.rejected.values())
 
@@ -109,6 +110,13 @@ class State:
         for pk, pr in recs["pull_request"].items():
             self.prs_of_repo[pr["repo_id"]].add(pk)
 
+    def children(self, kind: str, k) -> list:
+        """The ids of one parent's comments, reviews or links, in a fixed order"""
+        if kind == "links":
+            return sorted(self.links_of.get(k, ()))
+        table = {"comments": self.comments, "reviews": self.reviews}[kind]
+        return list(table.get(k, ()))
+
     def repo_name(self, rid: int) -> str:
         return self.folder.records["repository"][rid].get("name", "").lower()
 
@@ -118,21 +126,19 @@ class View:
     event changed) or as they are now"""
 
     def __init__(self, state: State, old: dict, old_lists: dict, before: bool):
-        self.s, self.old, self.old_lists, self.before = state, old, old_lists, before
+        self.state, self.before = state, before
+        self.old, self.old_lists = old, old_lists
 
     def rec(self, entity: str, k) -> dict | None:
         if self.before and (entity, k) in self.old:
             r = self.old[entity, k]
             return None if r is MISSING else r
-        return self.s.folder.records[entity].get(k)
+        return self.state.folder.records[entity].get(k)
 
     def ids(self, kind: str, k) -> list:
         if self.before and (kind, k) in self.old_lists:
             return self.old_lists[kind, k]
-        table = {"comments": self.s.comments, "reviews": self.s.reviews}
-        if kind == "links":
-            return sorted(self.s.links_of.get(k, ()))
-        return list(table[kind].get(k, ()))
+        return self.state.children(kind, k)
 
 
 def document(layout: str, entity: str, k, v: View) -> dict | None:
@@ -170,9 +176,8 @@ def _s3_target(entity: str, k, v: View) -> tuple[str, object]:
         return entity, k
     r = v.rec(entity, k)
     if entity == "comment":
-        return ("pull_request" if r["parent_type"] == "pr" else "issue"), r[
-            "parent_key"
-        ]
+        parent = "pull_request" if r["parent_type"] == "pr" else "issue"
+        return parent, r["parent_key"]
     return "pull_request", r["pr_key"]  # review or link
 
 
@@ -203,98 +208,93 @@ class Deriver:
     def __init__(
         self, state: State, layouts: Iterable[str], tier: str, persons: bool = True
     ):
-        self.s, self.layouts, self.tier = state, tuple(layouts), tier
+        self.state, self.layouts, self.tier = state, tuple(layouts), tier
         self.persons = persons
 
-    def _parent_and_child(self, ev: dict, rid: int):
-        t, pl = ev["type"], ev["payload"]
+    def _parent_and_child(self, ev: dict, rid: int) -> tuple[tuple, tuple | None]:
+        """(entity, key) of the event's issue or PR, and of its comment or review"""
+        event_type, payload = ev["type"], ev["payload"]
         child = None
-        if t == "IssuesEvent":
-            parent = ("issue", key(rid, pl["issue"]["number"]))
-        elif t == "IssueCommentEvent":
-            is_pr = bool(pl["issue"].get("pull_request"))
+        if event_type == "IssuesEvent":
+            parent = ("issue", key(rid, payload["issue"]["number"]))
+        elif event_type == "IssueCommentEvent":
+            is_pr = bool(payload["issue"].get("pull_request"))
             parent = (
                 "pull_request" if is_pr else "issue",
-                key(rid, pl["issue"]["number"]),
+                key(rid, payload["issue"]["number"]),
             )
-            child = ("comment", pl["comment"]["id"])
+            child = ("comment", payload["comment"]["id"])
         else:
-            parent = ("pull_request", key(rid, pl["pull_request"]["number"]))
-            if t == "PullRequestReviewEvent":
-                child = ("review", pl["review"]["id"])
-            elif t == "PullRequestReviewCommentEvent":
-                child = ("comment", pl["comment"]["id"])
+            parent = ("pull_request", key(rid, payload["pull_request"]["number"]))
+            if event_type == "PullRequestReviewEvent":
+                child = ("review", payload["review"]["id"])
+            elif event_type == "PullRequestReviewCommentEvent":
+                child = ("comment", payload["comment"]["id"])
         return parent, child
 
     def apply(self, ev: dict) -> tuple[dict, dict, dict[str, list]]:
         """Fold one event. Returns the changed records, the changed child lists and,
         per layout, the candidate (entity, key) documents in write order."""
-        s, recs = self.s, self.s.folder.records
+        s, recs = self.state, self.state.folder.records
         rid = ev["repo"]["id"]
         parent, child = self._parent_and_child(ev, rid)
-        people = [("person", p) for p in _persons(ev)]
-        touched = [("repository", rid), *people, parent]
+        touched = [("repository", rid), *(("person", p) for p in _persons(ev)), parent]
         if child:
             touched.append(child)
-        old = {
-            t: dict(r) if (r := recs[t[0]].get(t[1])) is not None else MISSING
-            for t in touched
-        }
-        pkind, pkey = parent
-        ptype = "pr" if pkind == "pull_request" else "issue"
-        old_lists = {
-            ("comments", (ptype, pkey)): list(s.comments.get((ptype, pkey), ())),
-        }
-        if pkind == "pull_request":
-            old_lists["reviews", pkey] = list(s.reviews.get(pkey, ()))
-            old_lists["links", pkey] = sorted(s.links_of.get(pkey, ()))
+        old = {}
+        for entity, k in touched:
+            r = recs[entity].get(k)
+            old[entity, k] = MISSING if r is None else dict(r)
+        entity, pkey = parent
+        is_pr = entity == "pull_request"
+        thread = ("pr" if is_pr else "issue", pkey)  # how a comment names its parent
+        old_lists = {("comments", thread): s.children("comments", thread)}
+        if is_pr:
+            for kind in ("reviews", "links"):
+                old_lists[kind, pkey] = s.children(kind, pkey)
 
         s.folder.add(ev)
         recs["repository"][rid]["events"] = old["repository", rid]["events"]
 
         if child and old[child] is MISSING:
             if child[0] == "comment":
-                s.comments[ptype, pkey].append(child[1])
+                s.comments[thread].append(child[1])
             else:
                 s.reviews[pkey].append(child[1])
         new_parent = old[parent] is MISSING
-        if new_parent and pkind == "pull_request":
+        if new_parent and is_pr:
             s.prs_of_repo[rid].add(pkey)
 
         relink = set()
-        if pkind == "pull_request" and (
-            new_parent or old[parent]["body"] != recs["pull_request"][pkey]["body"]
-        ):
+        if is_pr and (new_parent or old[parent]["body"] != recs[entity][pkey]["body"]):
             relink.add(pkey)
+        # Links are matched on the repository's name, so a rename can change them all
         if old["repository", rid]["name"].lower() != s.repo_name(rid):
             relink |= s.prs_of_repo[rid]
         changed_links = []
         for pk in sorted(relink):
             changed_links += self._relink(pk, old, old_lists)
-        # A link whose target first appears now changes target_type (and S2 copies)
         if new_parent:
             changed_links += self._retarget(pkey, old)
 
-        base = [t for t in touched if self.persons or t[0] != "person"]
-        base += [("link", lk) for lk in changed_links]
-        plan = {}
-        for layout in self.layouts:
-            cands = list(base)
-            if layout == "s2" and not new_parent:
-                cands += self._copies(pkind, pkey, ptype)
-            if layout == "s3":
-                before = View(s, old, old_lists, True)
-                after = View(s, old, old_lists, False)
-                mapped = []
-                for e, k in cands:
-                    v = after if after.rec(e, k) is not None else before
-                    mapped.append(_s3_target(e, k, v))
-                cands = mapped
-            plan[layout] = list(dict.fromkeys(cands))
-        return old, old_lists, plan
+        changed = [t for t in touched if self.persons or t[0] != "person"]
+        changed += [("link", lk) for lk in changed_links]
+        plan = dict.fromkeys(self.layouts, changed)
+        if "s2" in plan and not new_parent:
+            plan["s2"] = changed + self._copies(thread)
+        if "s3" in plan:
+            before = View(s, old, old_lists, True)
+            after = View(s, old, old_lists, False)
+            plan["s3"] = [
+                _s3_target(e, k, before if after.rec(e, k) is None else after)
+                for e, k in changed
+            ]
+        unique = {layout: list(dict.fromkeys(docs)) for layout, docs in plan.items()}
+        return old, old_lists, unique
 
     def _relink(self, pk: str, old: dict, old_lists: dict) -> list[str]:
-        s, recs = self.s, self.s.folder.records
+        """Read the PR's body again. Returns the links that changed."""
+        s, recs = self.state, self.state.folder.records
         pr = recs["pull_request"][pk]
         new = links_for(
             pr, s.repo_name(pr["repo_id"]), recs["issue"], recs["pull_request"]
@@ -318,10 +318,12 @@ class Deriver:
         return out
 
     def _retarget(self, target: str, old: dict) -> list[str]:
-        recs = self.s.folder.records
+        """A link to an issue or PR that first appears now changes its target_type
+        (and its S2 copies). Returns the links that changed."""
+        recs = self.state.folder.records
         kind = "issue" if target in recs["issue"] else "pr"
         out = []
-        for lk in sorted(self.s.links_to.get(target, ())):
+        for lk in sorted(self.state.links_to.get(target, ())):
             ln = recs["link"][lk]
             if ln["target_type"] != kind:
                 old.setdefault(("link", lk), dict(ln))
@@ -329,26 +331,27 @@ class Deriver:
                 out.append(lk)
         return out
 
-    def _copies(self, pkind: str, pkey: str, ptype: str) -> list:
+    def _copies(self, thread: tuple[str, str]) -> list:
         """S2 documents holding copies of this parent's fields"""
-        s = self.s
-        out = [("comment", c) for c in s.comments.get((ptype, pkey), ())]
-        if pkind == "pull_request":
-            out += [("review", r) for r in s.reviews.get(pkey, ())]
-            out += [("link", lk) for lk in sorted(s.links_of.get(pkey, ()))]
+        s, (kind, pkey) = self.state, thread
+        out = [("comment", c) for c in s.children("comments", thread)]
+        if kind == "pr":
+            out += [("review", r) for r in s.children("reviews", pkey)]
+            out += [("link", lk) for lk in s.children("links", pkey)]
         else:
             out += [("link", lk) for lk in sorted(s.links_to.get(pkey, ()))]
         return out
 
     def writes(self, ev: dict) -> dict[str, dict]:
-        """Per layout: {"ops": [[action] or [action, source]], "docs", "bytes"}"""
+        """Per layout: {"ops": [[action] or [action, source]], "docs", "bytes",
+        "over"}, where "over" counts the documents over the nested limit"""
         old, old_lists, plan = self.apply(ev)
-        before = View(self.s, old, old_lists, True)
-        after = View(self.s, old, old_lists, False)
+        before = View(self.state, old, old_lists, True)
+        after = View(self.state, old, old_lists, False)
         out = {}
-        for layout, cands in plan.items():
+        for layout, candidates in plan.items():
             w = {"ops": [], "docs": 0, "bytes": 0, "over": 0}
-            for entity, k in cands:
+            for entity, k in candidates:
                 new = document(layout, entity, k, after)
                 prev = document(layout, entity, k, before)
                 _add(w, _op(layout, self.tier, entity, k, new, prev))
@@ -462,7 +465,9 @@ def run(
         )
 
 
-def spill_events(files, keep, work: Path, buckets: int) -> Counter:
+def spill_events(
+    files: list[Path], keep: set[int], work: Path, buckets: int
+) -> Counter:
     """Step 1: write accepted events to one file per repository bucket, each with
     its position in time order. Returns the event counts."""
     counts: Counter = Counter()
@@ -557,13 +562,13 @@ def merge(
         for f in files_out.values():
             f.close()
 
-    def per_event(c):
-        e = c["events"] or 1
+    def per_event(total: Counter) -> dict:
+        events = total["events"] or 1
         return {
-            **dict(c),
-            "ops_per_event": round(c["ops"] / e, 3),
-            "docs_per_event": round(c["docs"] / e, 3),
-            "bytes_per_event": round(c["bytes"] / e, 1),
+            **total,
+            "ops_per_event": round(total["ops"] / events, 3),
+            "docs_per_event": round(total["docs"] / events, 3),
+            "bytes_per_event": round(total["bytes"] / events, 1),
         }
 
     n_people = len(people.records["person"])
@@ -595,31 +600,16 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--tier", required=True)
     p.add_argument("--layout", choices=LAYOUTS + ("all",), default="all")
     p.add_argument("--repos", type=Path, help="the tier's repository id file")
-    p.add_argument(
-        "--buckets",
-        type=int,
-        default=1,
-        help="derive N repository buckets one at a time to bound memory",
-    )
-    p.add_argument(
-        "--work",
-        type=Path,
-        help="existing folder for temporary files (default: the output folder)",
-    )
+    add_buckets(p)
     args = p.parse_args(argv)
-    if args.buckets < 1:
-        p.error("--buckets must be at least 1")
-    if args.work and not args.work.is_dir():
-        p.error(f"--work is not an existing folder: {args.work}")
+    check_buckets(p, args)
     require_repo_list(p, args.tier, args.repos)
 
     records = tier_dir(args.tier, "records")
     out = tier_dir(args.tier, "replay")
     files = list(args.folder.glob("*.json.gz"))
     if not files:
-        print(f"No *.json.gz files in {args.folder}", file=sys.stderr)
-        return 1
-    keep = {int(x) for x in args.repos.read_text().split()} if args.repos else None
+        sys.exit(f"No *.json.gz files in {args.folder}")
     layouts = LAYOUTS if args.layout == "all" else (args.layout,)
     summary = run(
         files,
@@ -627,7 +617,7 @@ def main(argv: list[str] | None = None) -> int:
         out,
         args.tier,
         layouts,
-        keep,
+        read_repo_list(args.repos),
         args.buckets,
         args.work,
     )

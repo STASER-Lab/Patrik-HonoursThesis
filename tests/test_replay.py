@@ -1,4 +1,3 @@
-import gzip
 import json
 import tempfile
 from types import SimpleNamespace
@@ -16,61 +15,39 @@ from ingest.transform.build_records import run as build_records
 from ingest.transform.fold import Folder
 from ingest.transform.links import add_links
 
-from .test_transform import ALICE, BOB, REPO, comment_on_pr, ev, pr_obj
+from .factories import (
+    ALICE,
+    REPO,
+    T24,
+    T25,
+    comment_on_pr,
+    in_repo,
+    issue_event,
+    pr_event,
+    review_event,
+    two_repos,
+    write_gz,
+)
 
-T24 = "2024-01-10T10:00:00Z"
-T25 = "2025-01-10T10:00:00Z"
 # After the 2024 comment and review, whose PR snapshots carry the body "b"
 LATE_2024 = "2024-01-10T12:00:00Z"
+HOUR_24, HOUR_25 = "2024-01-10-10.json.gz", "2025-01-10-10.json.gz"
 
 
-def pr_event(eid, at=T24, number=5, **kw):
-    body = kw.pop("body", "b")
-    pr = {**pr_obj(number=number, **kw), "body": body}
-    payload = {"action": "opened", "number": number, "pull_request": pr}
-    return ev(eid, "PullRequestEvent", at, payload)
-
-
-def issue_event(eid, number, at=T25, state="open"):
-    issue = {
-        "number": number,
-        "id": 500 + number,
-        "user": ALICE,
-        "title": "Bug",
-        "body": "x",
-        "state": state,
-        "created_at": T24,
-        "closed_at": None,
-    }
-    return ev(eid, "IssuesEvent", at, {"action": "opened", "issue": issue})
-
-
-def review_event(eid, rid=88, at=T24):
-    payload = {
-        "action": "created",
-        "pull_request": pr_obj(),
-        "review": {
-            "id": rid,
-            "user": BOB,
-            "state": "APPROVED",
-            "body": "ok",
-            "submitted_at": at,
-        },
-    }
-    return ev(eid, "PullRequestReviewEvent", at, payload, actor=BOB)
+def events_2024():
+    """PR #5 by Alice whose body closes #9 (unknown) and #7 (an issue), with a comment
+    and a review by Bob"""
+    return [
+        issue_event(100, 7, at=T24),
+        pr_event(1, at=LATE_2024, body="fixes #9, closes #7"),
+        comment_on_pr(2),
+        review_event(3, at="2024-01-10T11:30:00Z"),
+    ]
 
 
 def base_2024(*extra):
-    """2024: PR #5 by Alice whose body closes #9 (unknown) and #7 (an issue), with
-    a comment and a review by Bob"""
     f = Folder()
-    for e in (
-        issue_event(100, 7, at=T24),
-        pr_event(1, at=LATE_2024, body="fixes #9, closes #7"),
-        comment_on_pr(2, at="2024-01-10T11:00:00Z"),
-        review_event(3, at="2024-01-10T11:30:00Z"),
-        *extra,
-    ):
+    for e in (*events_2024(), *extra):
         f.add(e)
     add_links(f)
     return {e: list(t.values()) for e, t in f.records.items()}
@@ -82,14 +59,12 @@ def writes(event, *extra):
 
 
 def targets(ops):
-    return [
-        (
-            next(iter(o[0])),
-            next(iter(o[0].values()))["_index"].split("-", 2)[2],
-            next(iter(o[0].values()))["_id"],
-        )
-        for o in ops
-    ]
+    """Each operation as (index or delete, entity, document id)"""
+    found = []
+    for action, *_ in ops:
+        [(kind, meta)] = action.items()
+        found.append((kind, meta["_index"].split("-", 2)[2], meta["_id"]))
+    return found
 
 
 def test_new_comment_writes_one_child_and_s3_rewrites_the_pr():
@@ -202,21 +177,9 @@ def test_hours_are_ordered_numerically(tmp_path):
     ]
 
 
-def _write_hour(path, events):
-    with gzip.open(path, "wt") as f:
-        for e in events:
-            f.write(json.dumps(e, separators=(",", ":")) + "\n")
-
-
 @pytest.fixture
 def replayed(tmp_path):
     """2024 and window hour files, the replay writes, and a combined batch build"""
-    y24 = [
-        issue_event(100, 7, at=T24),
-        pr_event(1, at=LATE_2024, body="fixes #9, closes #7"),
-        comment_on_pr(2, at="2024-01-10T11:00:00Z"),
-        review_event(3, at="2024-01-10T11:30:00Z"),
-    ]
     window = [
         comment_on_pr(20, at="2025-01-10T10:05:00Z", cid=90),
         pr_event(21, at="2025-01-10T10:06:00Z", body="resolves #7, fixes #8"),
@@ -233,18 +196,11 @@ def replayed(tmp_path):
         review_event(25, rid=91, at="2025-01-10T10:10:00Z"),
         pr_event(26, at="2025-01-10T10:11:00Z", number=6, body="fix #7"),
     ]
-    raw24, raw25, both = (tmp_path / n for n in ("raw24", "raw25", "both"))
-    for d in (raw24, raw25, both):
-        d.mkdir()
-    _write_hour(raw24 / "2024-01-10-10.json.gz", y24)
-    _write_hour(both / "2024-01-10-10.json.gz", y24)
-    _write_hour(raw25 / "2025-01-10-10.json.gz", window)
-    _write_hour(both / "2025-01-10-10.json.gz", window)
-    build_records(sorted(raw24.glob("*.gz")), None, tmp_path / "rec24")
-    build_records(sorted(both.glob("*.gz")), None, tmp_path / "combined")
-    summary = derive_run(
-        list(raw25.glob("*.gz")), tmp_path / "rec24", tmp_path / "replay", "t"
-    )
+    raw24 = write_gz(tmp_path / "raw24" / HOUR_24, events_2024())
+    raw25 = write_gz(tmp_path / "raw25" / HOUR_25, window)
+    build_records([raw24], None, tmp_path / "rec24")
+    build_records([raw24, raw25], None, tmp_path / "combined")
+    summary = derive_run([raw25], tmp_path / "rec24", tmp_path / "replay", "t")
     return tmp_path, summary
 
 
@@ -261,43 +217,15 @@ def test_replayed_writes_reproduce_the_combined_batch_build(replayed, layout):
     assert r["ok"], r
 
 
-def _derive(tmp_path, y24, window, buckets):
-    """Derive the window over 2024 records; returns each layout's writes and the
-    summary"""
-    raw24, raw25 = tmp_path / "raw24", tmp_path / "raw25"
-    for d in (raw24, raw25):
-        d.mkdir(parents=True, exist_ok=True)
-    _write_hour(raw24 / "2024-01-10-10.json.gz", y24)
-    _write_hour(raw25 / "2025-01-10-10.json.gz", window)
-    build_records(sorted(raw24.glob("*.gz")), None, tmp_path / "rec24")
-    out = tmp_path / f"replay-{buckets}"
-    summary = derive_run(
-        list(raw25.glob("*.gz")), tmp_path / "rec24", out, "t", buckets=buckets
-    )
-    writes = {s: (out / s / "writes.ndjson").read_text() for s in LAYOUTS}
-    return writes, summary
-
-
-def in_repo(event, rid):
-    return {**event, "repo": {"id": rid, "name": f"org/r{rid}"}}
-
-
-BOB2 = {**BOB, "login": "bob-renamed"}
-
-
-def two_repos():
-    """2024: Alice opens a PR in repo 10 and in repo 11, and Bob comments on both.
-    Window: Bob renames, then comments in both repositories, which 2 buckets derive
-    separately."""
-    y24 = [in_repo(pr_event(1, at=LATE_2024), r) for r in (10, 11)]
-    y24 += [in_repo(comment_on_pr(2 + r, cid=r), r) for r in (10, 11)]
-    window = [
-        in_repo(comment_on_pr(20, user=BOB2, at="2025-01-10T10:05:00Z", cid=90), 11),
-        in_repo(comment_on_pr(21, user=BOB2, at="2025-01-10T10:06:00Z", cid=91), 10),
-        in_repo(comment_on_pr(22, user=BOB2, at="2025-01-10T10:07:00Z", cid=92), 11),
-        in_repo(comment_on_pr(23, user=BOB2, at="2025-01-10T10:08:00Z", cid=93), 10),
-    ]
-    return y24, window
+def _derive(folder, y24, window, buckets):
+    """Derive the window over 2024 records. Returns each layout's writes and the
+    summary."""
+    raw24 = write_gz(folder / "raw24" / HOUR_24, y24)
+    raw25 = write_gz(folder / "raw25" / HOUR_25, window)
+    records, out = folder / "rec24", folder / "replay"
+    build_records([raw24], None, records)
+    summary = derive_run([raw25], records, out, "t", buckets=buckets)
+    return {s: (out / s / "writes.ndjson").read_text() for s in LAYOUTS}, summary
 
 
 @pytest.mark.parametrize("buckets", [2, 3])
@@ -312,11 +240,8 @@ def test_buckets_give_the_same_writes_and_summary(tmp_path, buckets):
 def test_work_folder_is_used_and_its_other_files_are_kept(tmp_path, monkeypatch):
     y24, window = two_repos()
     monkeypatch.chdir(tmp_path)
-    raw24, raw25 = tmp_path / "raw24", tmp_path / "raw25"
-    raw24.mkdir()
-    raw25.mkdir()
-    _write_hour(raw24 / "2024-01-10-10.json.gz", y24)
-    _write_hour(raw25 / "2025-01-10-10.json.gz", window)
+    write_gz(tmp_path / "raw24" / HOUR_24, y24)
+    write_gz(tmp_path / "raw25" / HOUR_25, window)
     work = tmp_path / "scratch"
     work.mkdir()
     (work / "other").write_text("keep me")
@@ -329,20 +254,12 @@ def test_work_folder_is_used_and_its_other_files_are_kept(tmp_path, monkeypatch)
     )
 
     common = ["--tier", "t", "--buckets", "2", "--work", str(work)]
-    records_cli.main([str(raw24), *common])
+    records_cli.main(["raw24", *common])
     build_bulk.main(["--layout", "s3", *common])
-    derive.main([str(raw25), *common])
+    derive.main(["raw25", *common])
 
     assert used == [work] * 3
     assert [p.name for p in work.iterdir()] == ["other"]
-
-
-@pytest.mark.parametrize("cli", [records_cli, build_bulk, derive])
-def test_missing_work_folder_is_refused(tmp_path, cli, capsys):
-    folder = [] if cli is build_bulk else [str(tmp_path)]
-    with pytest.raises(SystemExit):
-        cli.main([*folder, "--tier", "t", "--work", str(tmp_path / "missing")])
-    assert "--work is not an existing folder" in capsys.readouterr().err
 
 
 def test_person_renamed_across_buckets_is_written_once(tmp_path):
@@ -376,7 +293,7 @@ def test_summary_counts_every_event_and_expected_docs(replayed):
 
 
 class FakeES:
-    """Records calls. `docs` maps index name to its document count."""
+    """Records calls. `docs` maps index name to its document count"""
 
     def __init__(self, docs):
         self.docs, self.calls = dict(docs), []

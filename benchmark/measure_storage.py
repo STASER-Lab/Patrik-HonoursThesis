@@ -12,8 +12,9 @@ import json
 import sys
 from pathlib import Path
 
+from ingest.cli import add_layouts
 from ingest.load.connect import client, save_result
-from ingest.load.mappings import LAYOUTS, index_definitions
+from ingest.load.mappings import index_definitions
 from ingest.paths import tier_dir
 
 
@@ -24,23 +25,21 @@ def store_stats(es, indexes: list[str]) -> dict[str, dict]:
     segments' files, so it is recorded only as a check."""
     names = ",".join(indexes)
     disk = es.indices.stats(index=names, metric="store")["indices"]
-    shards = es.indices.segments(index=names)["indices"]
+    segments = es.indices.segments(index=names)["indices"]
     out = {}
     for name in indexes:
+        shards = segments[name]["shards"]  # by shard number, as text
         primaries = [
             [g for g in copy["segments"].values() if g["search"]]
-            for _, copies in sorted(
-                shards[name]["shards"].items(), key=lambda kv: int(kv[0])
-            )
-            for copy in copies
+            for number in sorted(shards, key=int)
+            for copy in shards[number]
             if copy["routing"]["primary"]
         ]
         sizes = [sum(g["size_in_bytes"] for g in shard) for shard in primaries]
+        disk_bytes = disk[name]["primaries"]["store"]["size_in_bytes"]
         out[name] = {
             "store_mb": round(sum(sizes) / 1e6, 1),
-            "disk_mb": round(
-                disk[name]["primaries"]["store"]["size_in_bytes"] / 1e6, 1
-            ),
+            "disk_mb": round(disk_bytes / 1e6, 1),
             "segments": sum(len(shard) for shard in primaries),
             "lucene_docs": sum(g["num_docs"] for shard in primaries for g in shard),
             "primary_shards_mb": [round(size / 1e6, 1) for size in sizes],
@@ -49,19 +48,18 @@ def store_stats(es, indexes: list[str]) -> dict[str, dict]:
 
 
 def measure(es, indexes: list[str]) -> dict[str, dict]:
+    names = ",".join(indexes)
     before = store_stats(es, indexes)
-    es.options(request_timeout=3600).indices.forcemerge(
-        index=",".join(indexes), max_num_segments=1, wait_for_completion=True
-    )
-    es.indices.refresh(index=",".join(indexes))
+    es.indices.forcemerge(index=names, max_num_segments=1, wait_for_completion=True)
+    es.indices.refresh(index=names)
     after = store_stats(es, indexes)
     return {n: {"as_loaded": before[n], "merged": after[n]} for n in indexes}
 
 
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    p.add_argument("--layouts", default=",".join(LAYOUTS))
     p.add_argument("--tier", required=True)
+    add_layouts(p)
     p.add_argument("--env-file", type=Path)
     args = p.parse_args(argv)
 
@@ -69,17 +67,16 @@ def main(argv: list[str] | None = None) -> int:
     # The raw events behind the records: one size to compare every layout with
     records = json.loads((tier_dir(args.tier, "records") / "summary.json").read_text())
     report = {"tier": args.tier, "raw_mb": records.get("raw_mb"), "layouts": {}}
-    for s in args.layouts.split(","):
-        names = list(index_definitions(s, args.tier))
-        m = measure(es, names)
-        total = round(sum(v["merged"]["store_mb"] for v in m.values()), 1)
-        report["layouts"][s] = {"indexes": m, "total_store_mb_merged": total}
-        print(f"{s}: {total:>8} MB merged")
-        for n, v in m.items():
-            a, b = v["as_loaded"], v["merged"]
+    for layout in args.layouts:
+        sizes = measure(es, list(index_definitions(layout, args.tier)))
+        total = round(sum(v["merged"]["store_mb"] for v in sizes.values()), 1)
+        report["layouts"][layout] = {"indexes": sizes, "total_store_mb_merged": total}
+        print(f"{layout}: {total:>8} MB merged")
+        for name, size in sizes.items():
+            loaded, merged = size["as_loaded"], size["merged"]
             print(
-                f"   {n:24} loaded {a['store_mb']:>7} MB / {a['segments']:>3} seg"
-                f"  ->  merged {b['store_mb']:>7} MB"
+                f"   {name:24} loaded {loaded['store_mb']:>7} MB "
+                f"/ {loaded['segments']:>3} seg  ->  merged {merged['store_mb']:>7} MB"
             )
     print(f"Saved {save_result(f'storage-{args.tier}', es, report)}")
     return 0

@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import argparse
 import json
+import sys
 from collections.abc import Iterable
 from pathlib import Path
 
 from benchmark.repositories import QUERIES, WHOLE_TIER, saved_repos
+from ingest.cli import add_layouts
 from ingest.load.connect import RESULTS_DIR
-from ingest.load.mappings import LAYOUTS
 
 # (warm-up runs, timed runs) at most, for what takes seconds per query: a larger tier's
 # own largest repository, and the query over the whole tier. They still give p90, which
@@ -34,7 +35,7 @@ def latest_check(
         status = {(x["query"], x["layout"], x["repo_id"]): x["status"] for x in results}
         if needed <= status.keys():
             return path, status
-    raise SystemExit(f"No complete check_answers result for tier {tier!r}")
+    sys.exit(f"No complete check_answers result for tier {tier!r}")
 
 
 def combinations(
@@ -45,7 +46,7 @@ def combinations(
 ) -> list[dict]:
     failed = sorted(k for k, s in status.items() if s == "fail" and k[1] in layouts)
     if failed:
-        raise SystemExit(f"check_answers has failures, not timing them: {failed}")
+        sys.exit(f"check_answers has failures, not timing them: {failed}")
     asked = [(q, label, r) for q in QUERIES for label, r in repos.items()]
     asked += [(q, label, r) for q, (label, r) in WHOLE_TIER.items()]
     return [
@@ -72,25 +73,23 @@ def common_mix(
             else:
                 left_out.append((q, r))
     if not mix:
-        raise SystemExit(f"No query and repository that all of {layouts} passed")
+        sys.exit(f"No query and repository that all of {layouts} passed")
     return mix, left_out
 
 
 def runs(repo: str, warmup: int, iterations: int) -> dict[str, int]:
-    most = MOST_RUNS.get(repo, (warmup, iterations))
-    return {"warmup": min(warmup, most[0]), "iterations": min(iterations, most[1])}
+    most_warmup, most_iterations = MOST_RUNS.get(repo, (warmup, iterations))
+    return {
+        "warmup": min(warmup, most_warmup),
+        "iterations": min(iterations, most_iterations),
+    }
 
 
 def main(argv: list[str] | None = None) -> int:
-    p = argparse.ArgumentParser(description=__doc__)
+    p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("--tier", required=True)
     p.add_argument("--repetition", type=int, default=0)
-    p.add_argument(
-        "--layouts",
-        default=",".join(LAYOUTS),
-        help="comma-separated layouts to time (default: all). Each must be "
-        "verified by check_answers",
-    )
+    add_layouts(p)
     p.add_argument("--out", type=Path, required=True)
     p.add_argument("--warmup", type=int, default=20, help="latency warm-up runs")
     p.add_argument("--iterations", type=int, default=200, help="latency runs")
@@ -99,11 +98,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--throughput-time", type=int, default=180, help="seconds")
     args = p.parse_args(argv)
 
-    layouts = tuple(args.layouts.split(","))
-    unknown = [s for s in layouts if s not in LAYOUTS]
-    if unknown:
-        raise SystemExit(f"Unknown layouts {unknown}, expected some of {LAYOUTS}")
-
+    layouts = args.layouts
     picks = saved_repos(args.tier)
     repos, sample = picks["repos"], picks["sample"]
     check, status = latest_check(
@@ -143,4 +138,4 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    sys.exit(main())

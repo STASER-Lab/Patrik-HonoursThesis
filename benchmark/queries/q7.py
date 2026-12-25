@@ -3,16 +3,21 @@
 from __future__ import annotations
 
 from .common import (
-    WINDOW_END,
-    WINDOW_START,
+    CLOSING_LINK,
+    HAS_CLOSING_LINK,
+    HUMAN,
+    all_of,
+    distinct,
     esql_rows,
-    in_window,
+    esql_window,
+    human_prs,
+    in_repo,
     index_name,
+    reference_prs,
     search_all,
     share,
     window_filter,
 )
-from .q3 import _merged_filter
 
 
 def _answer(merged: int, closing: int) -> dict:
@@ -20,11 +25,7 @@ def _answer(merged: int, closing: int) -> dict:
 
 
 def reference(data, repo_id: int) -> dict:
-    merged = {
-        p["pr_key"]
-        for p in data.records("pull_request", repo_id)
-        if in_window(p["merged_at"]) and not p["author_is_bot"]
-    }
+    merged = reference_prs(data, repo_id, "merged_at")
     closing = {
         ln["pr_key"]
         for ln in data.records("link", repo_id)
@@ -37,109 +38,77 @@ def informative(answer: dict) -> bool:
     return answer["closing"] > 0
 
 
-def s1(es, tier, repo_id):
+def s1(es, tier: str, repo_id: int) -> tuple[dict, int]:
     prs, n1 = search_all(
         es,
         index_name("s1", tier, "pull_request"),
-        _merged_filter(repo_id),
+        human_prs(repo_id, "merged_at"),
         ["pr_key"],
         "pr_key",
     )
-    merged = {h["_source"]["pr_key"] for h in prs}
     links, n2 = search_all(
         es,
         index_name("s1", tier, "link"),
-        {
-            "bool": {
-                "filter": [
-                    {"term": {"repo_id": repo_id}},
-                    {"term": {"target_type": "issue"}},
-                ]
-            }
-        },
+        all_of(in_repo(repo_id), CLOSING_LINK),
         ["pr_key"],
         "link_key",
     )
-    closing = {h["_source"]["pr_key"] for h in links} & merged
+    merged = {p["pr_key"] for p in prs}
+    closing = {ln["pr_key"] for ln in links} & merged
     return _answer(len(merged), len(closing)), n1 + n2
 
 
-def s2(es, tier, repo_id):
-    pr_idx = index_name("s2", tier, "pull_request")
-    link_idx = index_name("s2", tier, "link")
+def s2(es, tier: str, repo_id: int) -> tuple[dict, int]:
+    prs, links = (index_name("s2", tier, e) for e in ("pull_request", "link"))
     resp = es.search(
-        index=f"{pr_idx},{link_idx}",
+        index=f"{prs},{links}",
         size=0,
-        query={"term": {"repo_id": repo_id}},
+        query=in_repo(repo_id),
         aggs={
             "merged": {
-                "filter": {
-                    "bool": {
-                        "filter": [
-                            {"term": {"_index": pr_idx}},
-                            window_filter("merged_at"),
-                            {"term": {"author_is_bot": False}},
-                        ]
-                    }
-                }
+                "filter": all_of(
+                    {"term": {"_index": prs}}, window_filter("merged_at"), HUMAN
+                )
             },
             "closing": {
-                "filter": {
-                    "bool": {
-                        "filter": [
-                            {"term": {"_index": link_idx}},
-                            {"term": {"target_type": "issue"}},
-                            window_filter("pr_merged_at"),
-                            {"term": {"pr_author_is_bot": False}},
-                        ]
-                    }
-                },
-                # Kept under search.max_buckets (65,536). A repository with more
-                # matching keys would be undercounted
-                "aggs": {"prs": {"terms": {"field": "pr_key", "size": 65_000}}},
+                "filter": all_of(
+                    {"term": {"_index": links}},
+                    CLOSING_LINK,
+                    window_filter("pr_merged_at"),
+                    {"term": {"pr_author_is_bot": False}},
+                ),
+                "aggs": {"prs": distinct("pr_key")},
             },
         },
     )
-    a = resp["aggregations"]
-    return _answer(a["merged"]["doc_count"], len(a["closing"]["prs"]["buckets"])), 1
+    found = resp["aggregations"]
+    merged = found["merged"]["doc_count"]
+    return _answer(merged, len(found["closing"]["prs"]["buckets"])), 1
 
 
-def s3(es, tier, repo_id):
+def s3(es, tier: str, repo_id: int) -> tuple[dict, int]:
     resp = es.search(
         index=index_name("s3", tier, "pull_request"),
         size=0,
         track_total_hits=True,
-        query=_merged_filter(repo_id),
-        aggs={
-            "closing": {
-                "filter": {
-                    "nested": {
-                        "path": "links",
-                        "query": {"term": {"links.target_type": "issue"}},
-                    }
-                }
-            }
-        },
+        query=human_prs(repo_id, "merged_at"),
+        aggs={"closing": {"filter": HAS_CLOSING_LINK}},
     )
     merged = resp["hits"]["total"]["value"]
     return _answer(merged, resp["aggregations"]["closing"]["doc_count"]), 1
 
 
-def s4(es, tier, repo_id):
-    pr, link = index_name("s4", tier, "pull_request"), index_name("s4", tier, "link")
+def s4(es, tier: str, repo_id: int) -> tuple[dict, int]:
     rows = esql_rows(
         es,
         f"""
-        FROM {pr}
-        | WHERE repo_id == {int(repo_id)}
-          AND merged_at >= TO_DATETIME("{WINDOW_START}")
-          AND merged_at < TO_DATETIME("{WINDOW_END}")
+        FROM {index_name("s4", tier, "pull_request")}
+        | WHERE repo_id == {repo_id} AND {esql_window("merged_at")}
           AND author_is_bot == false
         | KEEP pr_key
-        | LOOKUP JOIN {link} ON pr_key
+        | LOOKUP JOIN {index_name("s4", tier, "link")} ON pr_key
         | EVAL closes = CASE(target_type == "issue", 1, 0)
         | STATS closes = MAX(closes) BY pr_key
-        | STATS merged = COUNT(*), closing = SUM(closes)
-        | LIMIT 10000""",
+        | STATS merged = COUNT(*), closing = SUM(closes)""",
     )
     return _answer(rows[0]["merged"], rows[0]["closing"] or 0), 1

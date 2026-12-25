@@ -65,7 +65,10 @@ def apply_writes(base: Table, lines: Iterable[dict], forks: set[int]) -> None:
                 forks.add(doc["repo_id"])
 
 
-def compare(layout: str, base_dir: Path, combined_dir: Path, writes: Path, tier: str):
+def compare(
+    layout: str, base_dir: Path, combined_dir: Path, writes: Path, tier: str
+) -> dict:
+    """Count the documents that differ between the replayed and the rebuilt layout"""
     before = table(layout, base_dir, tier)
     replayed = dict(before)
     forks: set[int] = set()
@@ -73,8 +76,15 @@ def compare(layout: str, base_dir: Path, combined_dir: Path, writes: Path, tier:
         apply_writes(replayed, map(json.loads, f), forks)
     expected = table(layout, combined_dir, tier)
     person = index_name(layout, tier, "person")
-    out = {"layout": layout, "docs": len(replayed), "mismatched": 0, "missing": 0}
-    out |= {"extra": 0, "fork_docs_excluded": 0, "base_only_people": 0}
+    out = {
+        "layout": layout,
+        "docs": len(replayed),
+        "mismatched": 0,
+        "missing": 0,
+        "extra": 0,
+        "fork_docs_excluded": 0,
+        "base_only_people": 0,
+    }
     examples = []
     for k, (h, repo) in replayed.items():
         if repo in forks:
@@ -110,10 +120,11 @@ def main(argv: list[str] | None = None) -> int:
     writes = tier_dir(args.tier, "replay")
     combined = tier_dir(args.combined, "records")
     ok = True
-    for s in LAYOUTS if args.layout == "all" else (args.layout,):
-        r = compare(s, base, combined, writes / s / "writes.ndjson", args.tier)
-        print(json.dumps(r, default=str))
-        ok &= r["ok"]
+    for layout in LAYOUTS if args.layout == "all" else (args.layout,):
+        lines = writes / layout / "writes.ndjson"
+        result = compare(layout, base, combined, lines, args.tier)
+        print(json.dumps(result, default=str))
+        ok &= result["ok"]
     return 0 if ok else 1
 
 
