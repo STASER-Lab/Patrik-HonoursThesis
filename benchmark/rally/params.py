@@ -7,13 +7,14 @@ import json
 from collections.abc import Iterable
 from pathlib import Path
 
-from benchmark.repositories import QUERIES, saved_repos
+from benchmark.repositories import QUERIES, WHOLE_TIER, saved_repos
 from ingest.load.connect import RESULTS_DIR
 from ingest.load.mappings import LAYOUTS
 
-# The larger tiers' own largest repository takes seconds per query. 50 runs still give
-# p90, which the read score uses, but not p99 (Rally reports it from 100)
-LARGEST_ITERATIONS = 50
+# (warm-up runs, timed runs) at most, for what takes seconds per query: a larger tier's
+# own largest repository, and the query over the whole tier. They still give p90, which
+# the read score uses, but not p99 (Rally reports it from 100 runs)
+MOST_RUNS = {"largest": (20, 50), "all": (5, 20)}
 
 
 def rotated(layouts: tuple[str, ...], repetition: int) -> tuple[str, ...]:
@@ -27,6 +28,7 @@ def latest_check(
     """Newest check_answers result that covers every query, repository and the
     layouts being timed, with its status per (query, layout, repo_id)."""
     needed = {(q, s, r) for q in QUERIES for s in layouts for r in repo_ids}
+    needed |= {(q, s, r) for q, (_, r) in WHOLE_TIER.items() for s in layouts}
     for path in sorted(results_dir.glob(f"check-{tier}-*.json"), reverse=True):
         results = json.loads(path.read_text())["results"]
         status = {(x["query"], x["layout"], x["repo_id"]): x["status"] for x in results}
@@ -44,10 +46,11 @@ def combinations(
     failed = sorted(k for k, s in status.items() if s == "fail" and k[1] in layouts)
     if failed:
         raise SystemExit(f"check_answers has failures, not timing them: {failed}")
+    asked = [(q, label, r) for q in QUERIES for label, r in repos.items()]
+    asked += [(q, label, r) for q, (label, r) in WHOLE_TIER.items()]
     return [
         {"query": q, "repo": label, "repo_id": repo_id, "layout": s}
-        for q in QUERIES
-        for label, repo_id in repos.items()
+        for q, label, repo_id in asked
         for s in rotated(layouts, repetition)
         if status[(q, s, repo_id)] == "pass"
     ]
@@ -71,6 +74,11 @@ def common_mix(
     if not mix:
         raise SystemExit(f"No query and repository that all of {layouts} passed")
     return mix, left_out
+
+
+def runs(repo: str, warmup: int, iterations: int) -> dict[str, int]:
+    most = MOST_RUNS.get(repo, (warmup, iterations))
+    return {"warmup": min(warmup, most[0]), "iterations": min(iterations, most[1])}
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -114,19 +122,10 @@ def main(argv: list[str] | None = None) -> int:
     order = rotated(layouts, args.repetition)
     track_params = {
         "tier": args.tier,
-        "combos": [
-            c
-            | {
-                "iterations": min(args.iterations, LARGEST_ITERATIONS)
-                if c["repo"] == "largest"
-                else args.iterations
-            }
-            for c in combos
-        ],
+        "combos": [c | runs(c["repo"], args.warmup, args.iterations) for c in combos],
         "layouts": list(order),
         "mix": mix,
         "seed": args.repetition,
-        "warmup": args.warmup,
         "clients": args.clients,
         "throughput_warmup": args.throughput_warmup,
         "throughput_time": args.throughput_time,

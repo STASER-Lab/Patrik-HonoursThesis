@@ -20,6 +20,6 @@ race_id=$(cat /proc/sys/kernel/random/uuid)
   --race-id="$race_id" \
   --track-path="$repo/benchmark/rally/track" --track-params="$params" \
   --target-hosts="${ES_URL#*://}" \
-  --client-options="use_ssl:true,verify_certs:true,ca_certs:'$ES_CA_CERTS',basic_auth_user:'$ES_USER',basic_auth_password:'$ES_PASSWORD'" \
+  --client-options="timeout:3600,use_ssl:true,verify_certs:true,ca_certs:'$ES_CA_CERTS',basic_auth_user:'$ES_USER',basic_auth_password:'$ES_PASSWORD'" \
   --report-file="$report" --on-error=abort "$@"
 cp "$HOME/.rally/benchmarks/races/$race_id/race.json" "${report%.*}.json"

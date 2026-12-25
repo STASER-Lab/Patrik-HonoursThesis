@@ -22,6 +22,8 @@ from ingest.load.build_bulk import read_bucket, read_records, spill
 
 CHILD_ENTITIES = ("issue", "pull_request", "comment", "review", "link")
 QUERIES = ("q1", "q2", "q3", "q4", "q5", "q6", "q7", "q8")
+# Q9 asks about every repository at once. It stands under this label and id
+WHOLE_TIER = {"q9": ("all", 0)}
 REPOSITORIES_FILE = Path(__file__).with_suffix(".json")
 SHARED_TIER = "10gb"
 LARGER_TIERS = ("100gb", "1tb")
@@ -41,6 +43,7 @@ class ReferenceData:
         repo_ids: set[int],
         read: Callable[[Path, str], Iterator[dict]] = read_records,
     ):
+        self.records_dir = records_dir
         self.by_repo: dict[str, dict[int, list]] = {
             e: defaultdict(list) for e in CHILD_ENTITIES
         }
