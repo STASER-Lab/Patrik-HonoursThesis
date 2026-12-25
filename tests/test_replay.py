@@ -491,7 +491,10 @@ def test_run_sends_batches_then_one_refresh_and_restores_refresh(tmp_path, monke
     monkeypatch.setattr(run, "replay", lambda *a: timed(*a) | times)
     saved = {}
     monkeypatch.setattr(run, "save_result", lambda n, es, d: saved.update(d) or "x")
-    assert run.main(["--layout", "s1", "--tier", "t", "--batch-events", "2"]) == 0
+    argv = ["--layout", "s1", "--tier", "t", "--batch-events", "2"]
+    assert run.main([*argv, "--warm-up"]) == 0 and not saved
+    es.calls.clear()
+    assert run.main(argv) == 0
     steps = [n for n, _ in es.calls]
     assert steps == ["bulk", "bulk", "refresh", "put_settings"]  # empty batch skipped
     assert es.calls[-1][1]["settings"] == {"index": {"refresh_interval": None}}

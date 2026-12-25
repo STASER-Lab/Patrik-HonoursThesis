@@ -13,8 +13,9 @@ base- copies are made from that. Otherwise the number of segments a load happens
 leave would change query times.
 Each repetition starts by resetting every layout to a fresh clone of its base- copy.
 Then it runs Rally latency, Rally throughput per layout (so the monitor's numbers belong
-to one layout) and, last, the replays, because they change the indexes. A campaign
-therefore leaves replayed indexes behind: the base- copies hold the 2024 state.
+to one layout) and, last, the replays, because they change the indexes. A replay that is
+not recorded comes before the first timed one, which would otherwise be slower. A
+campaign leaves replayed indexes behind: the base- copies hold the 2024 state.
 """
 
 from __future__ import annotations
@@ -111,9 +112,11 @@ def plan(
             steps.append(
                 _race(folder, f"throughput-{s}", r, "--challenge=throughput", only)
             )
-        for s in rotated(layouts, r) if replay else ():
+        for i, s in enumerate(rotated(layouts, r) if replay else ()):
             run = [*PY, "benchmark.replay.run", "--layout", s, "--tier", tier]
             run += ["--batch-events", str(batch_events), "--repetition", str(r), *data]
+            if r == i == 0:
+                steps += [[*run, "--warm-up"], _reset(s, tier, replicas)]
             steps.append(_monitored(f"replay-{s}-r{r}", run))
     return steps
 

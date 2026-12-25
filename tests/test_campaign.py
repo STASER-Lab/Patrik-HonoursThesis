@@ -28,8 +28,18 @@ def test_every_repetition_resets_first_and_replays_last():
     assert check == 3, "Answers are checked on the clones that are timed"
     del modules[check]
     one = ["benchmark.replay.reset"] * 3 + ["benchmark.rally.params"]
-    one += ["rally"] * 4 + ["benchmark.replay.run"] * 3
-    assert modules == one * 2
+    one += ["rally"] * 4
+    replays = ["benchmark.replay.run"] * 3
+    warm_up = ["benchmark.replay.run", "benchmark.replay.reset"]
+    assert modules == one + warm_up + replays + one + replays
+
+
+def test_the_warm_up_replay_is_undone_and_not_recorded():
+    steps = _steps()
+    [i] = [i for i, s in enumerate(steps) if "--warm-up" in s]
+    assert steps[i + 1] == "benchmark.replay.reset --layout s1 --tier t --replicas 0"
+    assert "--label replay-s1-r0" in steps[i + 2]
+    assert "benchmark.monitor" not in steps[i]
 
 
 def test_input_files_are_on_the_local_disk_before_anything_is_timed():
@@ -58,9 +68,7 @@ def test_each_layouts_throughput_runs_and_is_monitored_alone():
 
 def test_layouts_rotate_between_repetitions():
     order = [
-        s.split("--layout ")[1].split()[0]
-        for s in _steps()
-        if "benchmark.replay.run" in s
+        s.split("--layout ")[1].split()[0] for s in _steps() if "--label replay-" in s
     ]
     assert order == ["s1", "s2", "s3", "s2", "s3", "s1"]
 

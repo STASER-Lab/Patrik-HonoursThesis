@@ -11,6 +11,10 @@ from benchmark.repositories import QUERIES, saved_repos
 from ingest.load.connect import RESULTS_DIR
 from ingest.load.mappings import LAYOUTS
 
+# The larger tiers' own largest repository takes seconds per query. 50 runs still give
+# p90, which the read score uses, but not p99 (Rally reports it from 100)
+LARGEST_ITERATIONS = 50
+
 
 def rotated(layouts: tuple[str, ...], repetition: int) -> tuple[str, ...]:
     k = repetition % len(layouts)
@@ -110,12 +114,19 @@ def main(argv: list[str] | None = None) -> int:
     order = rotated(layouts, args.repetition)
     track_params = {
         "tier": args.tier,
-        "combos": combos,
+        "combos": [
+            c
+            | {
+                "iterations": min(args.iterations, LARGEST_ITERATIONS)
+                if c["repo"] == "largest"
+                else args.iterations
+            }
+            for c in combos
+        ],
         "layouts": list(order),
         "mix": mix,
         "seed": args.repetition,
         "warmup": args.warmup,
-        "iterations": args.iterations,
         "clients": args.clients,
         "throughput_warmup": args.throughput_warmup,
         "throughput_time": args.throughput_time,
