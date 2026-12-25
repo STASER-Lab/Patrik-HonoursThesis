@@ -19,7 +19,7 @@
           },
           "clients": 1,
           "warmup-iterations": {{ warmup }},
-          "iterations": {{ iterations }}
+          "iterations": {{ c.iterations }}
         }{{ "," if not loop.last }}
         {% endfor %}
       ]

@@ -284,7 +284,10 @@ def monitor_summary(monitors: dict[str, dict]) -> dict[str, dict]:
             "disk_write_mb": sum(n["io_write_kb_total"] or 0 for n in nodes) / 1e3,
             "gc_old_ms_total": sum(n["gc_old_ms_total"] or 0 for n in nodes),
             "tooling_busiest_core_pct_max": tooling,
-            "client_may_limit": tooling is not None and tooling > TOOLING_LIMIT,
+            # With one client, its own work is part of the layout's cost, not a limit
+            "client_may_limit": tooling is not None
+            and tooling > TOOLING_LIMIT
+            and not label.startswith("rally-latency"),
         }
     return out
 

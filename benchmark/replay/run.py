@@ -81,6 +81,11 @@ def main(argv: list[str] | None = None) -> int:
     )
     p.add_argument("--batch-events", type=int, default=1000)
     p.add_argument("--repetition", type=int, default=0)
+    p.add_argument(
+        "--warm-up",
+        action="store_true",
+        help="save nothing: the first replay on a cluster is slower than later ones",
+    )
     p.add_argument("--env-file", type=Path)
     args = p.parse_args(argv)
     if args.batch_events < 1:
@@ -100,6 +105,9 @@ def main(argv: list[str] | None = None) -> int:
             sys.exit(f"{i} has {now} docs, {BASE}{i} has {base}: run reset.py first")
 
     r = replay(es, writes / args.layout / "writes.ndjson", indexes, args.batch_events)
+    if args.warm_up:
+        print(f"Warm-up: {r['events']:,} events, {r['errors']} errors, nothing saved")
+        return 1 if r["errors"] else 0
     es.indices.put_settings(
         index=",".join(indexes), settings={"index": {"refresh_interval": None}}
     )

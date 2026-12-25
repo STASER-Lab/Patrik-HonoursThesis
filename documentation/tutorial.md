@@ -202,12 +202,12 @@ It runs at 1 TB because smaller tiers give very small shards. A tier is named af
 
 ### Protocol
 
-- Warm-up runs, then 5 repetitions of every test.
+- Warm-up runs, then 5 repetitions of every test. Each query is timed 200 times per repetition, after 20 warm-up runs. The larger tiers' own largest repository is timed 50 times, because its queries take much longer, so it has no p99.
 - Layouts are interleaved rather than run back to back, so a slow period on the hardware does not land on one layout.
 - Only warm runs are measured. The queries repeat, so after the warm-up their data is in memory whatever the tier. The request cache is off, so every answer is worked out again.
 - Every index is merged to one segment per shard after loading, so chance differences between loads do not affect the queries.
 - Reported: the median, p90, p99 and the spread between repetitions. Two layouts are called different only if their ranges over the repetitions do not overlap.
-- The heap and the memory limit are the same on every node. They are chosen in a trial run at 10 GB and then fixed. The Elasticsearch version, heap, memory limit and processors are recorded with every result.
+- The heap and the memory limit are the same on every node. They are chosen in a trial run at 10 GB and then fixed. The code version, Elasticsearch version, heap, memory limit and processors are recorded with every result.
 
 ### Hypotheses
 

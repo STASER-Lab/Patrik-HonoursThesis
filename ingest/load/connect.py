@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import os
 import platform
+import subprocess
 from datetime import UTC, datetime
 from importlib.metadata import version
 from pathlib import Path
@@ -66,11 +67,23 @@ def client(
     return Elasticsearch(s["url"], **kw)
 
 
+def code_version() -> str | None:
+    """The commit the code is at, with -dirty if tracked files were changed since"""
+    git = ["git", "-C", str(Path(__file__).parent)]
+    run = subprocess.run(
+        [*git, "describe", "--tags", "--always", "--long", "--dirty"],
+        capture_output=True,
+        text=True,
+    )
+    return run.stdout.strip() or None
+
+
 def environment(es) -> dict:
     info = es.info()["version"]
     return {
         "recorded_at": datetime.now(UTC).isoformat(timespec="seconds"),
         "host": platform.node(),
+        "code": code_version(),
         "python": platform.python_version(),
         "elasticsearch_client": version("elasticsearch"),
         "elasticsearch_server": info["number"],

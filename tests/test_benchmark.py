@@ -584,6 +584,27 @@ def _layout_mix():
     return module.LayoutMix
 
 
+def test_only_the_tiers_own_largest_repository_gets_fewer_iterations(
+    tmp_path, monkeypatch
+):
+    repos = {"small": 1, "large": 2, "largest": 3}
+    picks = {"repos": repos, "sample": [1]}
+    monkeypatch.setattr(params, "saved_repos", lambda tier: picks)
+    monkeypatch.setattr(params, "RESULTS_DIR", tmp_path)
+    check = {"results": _rows(repos)}
+    (tmp_path / "check-t-20260101-000000.json").write_text(json.dumps(check))
+
+    def iterations(*options):
+        out = tmp_path / "p.json"
+        params.main(["--tier", "t", "--out", str(out), *options])
+        return {
+            c["repo"]: c["iterations"] for c in json.loads(out.read_text())["combos"]
+        }
+
+    assert iterations() == {"small": 200, "large": 200, "largest": 50}
+    assert set(iterations("--iterations", "5").values()) == {5}
+
+
 def test_rally_mix_is_identical_across_layouts_per_client():
     LayoutMix = _layout_mix()
     mix = [{"query": f"q{i}", "repo_id": i} for i in range(1, 8)]
