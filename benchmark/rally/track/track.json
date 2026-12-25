@@ -18,7 +18,7 @@
             "repo_id": {{ c.repo_id }}
           },
           "clients": 1,
-          "warmup-iterations": {{ warmup }},
+          "warmup-iterations": {{ c.warmup }},
           "iterations": {{ c.iterations }}
         }{{ "," if not loop.last }}
         {% endfor %}

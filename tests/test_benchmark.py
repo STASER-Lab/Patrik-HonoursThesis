@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import pytest
 
 from benchmark import check_answers, measure_storage, monitor, repositories
-from benchmark.queries import contributors, q1, q2, q3, q4, q5, q6, q7, q8
+from benchmark.queries import contributors, q1, q2, q3, q4, q5, q6, q7, q8, q9
 from benchmark.queries.common import ESQL_LIMIT, EsqlRowLimit, esql_rows
 from benchmark.rally import params
 from ingest.load.mappings import LAYOUTS
@@ -486,12 +486,39 @@ def test_q8_splits_words_as_elasticsearch_does():
         assert not q8.mentions(text), text
 
 
+def test_q9_counts_comments_over_every_repository(tmp_path):
+    def comment(key, at="2024-03-05T00:00:00Z", bot=False, kind="pr"):
+        c = {"parent_key": key, "created_at": at, "author_is_bot": bot}
+        return c | {"parent_type": kind}
+
+    prs = [("1/1", True), ("2/1", False)]
+    _write(
+        tmp_path, "pull_request", [{"pr_key": k, "author_is_bot": b} for k, b in prs]
+    )
+    comments = [
+        comment("1/1"),
+        comment("2/1"),
+        comment("2/1", "2024-04-01T00:00:00Z"),
+        comment("2/1", "2025-01-01T00:00:00Z"),
+        comment("2/1", bot=True),
+        comment("1/1", kind="issue"),
+    ]
+    _write(tmp_path, "comment", comments)
+    answer = q9.reference(SimpleNamespace(records_dir=tmp_path), 0)
+    assert answer == {
+        "2024-03": {"human": 1, "bot": 1},
+        "2024-04": {"human": 1, "bot": 0},
+    }
+    assert q9.informative(answer)
+
+
 def _rows(repos, status="pass", layouts=LAYOUTS):
+    asked = [(q, r) for q in repositories.QUERIES for r in repos.values()]
+    asked += [(q, r) for q, (_, r) in repositories.WHOLE_TIER.items()]
     return [
         {"query": q, "layout": s, "repo_id": r, "status": status}
-        for q in repositories.QUERIES
+        for q, r in asked
         for s in layouts
-        for r in repos.values()
     ]
 
 
@@ -525,7 +552,7 @@ def test_rally_interleaves_layouts_and_skips_limit():
     combos = params.combinations({"small": 1}, status, LAYOUTS, repetition=1)
     assert [c["layout"] for c in combos[:3]] == ["s2", "s3", "s1"]
     assert ("q1", "s4") not in {(c["query"], c["layout"]) for c in combos}
-    assert len(combos) == 8 * 4 - 1
+    assert len(combos) == (8 + 1) * 4 - 1
 
 
 def test_rally_refuses_unverified_answers():
@@ -542,7 +569,7 @@ def test_rally_times_only_the_selected_layouts():
     combos = params.combinations({"small": 1}, status, without_s3, repetition=1)
     assert {c["layout"] for c in combos} == set(without_s3)
     assert [c["layout"] for c in combos[:3]] == ["s2", "s4", "s1"]
-    assert len(combos) == 8 * 3
+    assert len(combos) == (8 + 1) * 3
 
 
 def test_rally_rejects_unknown_layouts():
@@ -584,7 +611,7 @@ def _layout_mix():
     return module.LayoutMix
 
 
-def test_only_the_tiers_own_largest_repository_gets_fewer_iterations(
+def test_only_slow_queries_are_timed_less_often_and_the_mix_leaves_q9_out(
     tmp_path, monkeypatch
 ):
     repos = {"small": 1, "large": 2, "largest": 3}
@@ -594,15 +621,17 @@ def test_only_the_tiers_own_largest_repository_gets_fewer_iterations(
     check = {"results": _rows(repos)}
     (tmp_path / "check-t-20260101-000000.json").write_text(json.dumps(check))
 
-    def iterations(*options):
+    def runs(*options):
         out = tmp_path / "p.json"
         params.main(["--tier", "t", "--out", str(out), *options])
-        return {
-            c["repo"]: c["iterations"] for c in json.loads(out.read_text())["combos"]
-        }
+        written = json.loads(out.read_text())
+        assert {m["query"] for m in written["mix"]} == set(repositories.QUERIES)
+        return {c["repo"]: (c["warmup"], c["iterations"]) for c in written["combos"]}
 
-    assert iterations() == {"small": 200, "large": 200, "largest": 50}
-    assert set(iterations("--iterations", "5").values()) == {5}
+    full = (20, 200)
+    slow = {"largest": (20, 50), "all": (5, 20)}
+    assert runs() == {"small": full, "large": full} | slow
+    assert set(runs("--warmup", "2", "--iterations", "5").values()) == {(2, 5)}
 
 
 def test_rally_mix_is_identical_across_layouts_per_client():

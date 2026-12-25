@@ -10,7 +10,12 @@ import traceback
 from pathlib import Path
 
 from benchmark.queries.common import EsqlRowLimit
-from benchmark.repositories import QUERIES, ReferenceData, load_or_pick
+from benchmark.repositories import (
+    QUERIES,
+    WHOLE_TIER,
+    ReferenceData,
+    load_or_pick,
+)
 from ingest.load.connect import client, save_result
 from ingest.load.mappings import LAYOUTS
 from ingest.paths import tier_dir
@@ -68,7 +73,7 @@ def to_check(picks: dict) -> list[tuple[str, int]]:
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--tier", required=True)
-    p.add_argument("--queries", default=",".join(QUERIES))
+    p.add_argument("--queries", default=",".join([*QUERIES, *WHOLE_TIER]))
     p.add_argument(
         "--repos",
         default="auto",
@@ -96,7 +101,7 @@ def main(argv: list[str] | None = None) -> int:
     results = []
     for qname in args.queries.split(","):
         q = importlib.import_module(f"benchmark.queries.{qname}")
-        for label, repo_id in repos:
+        for label, repo_id in [WHOLE_TIER[qname]] if qname in WHOLE_TIER else repos:
             expected = q.reference(data, repo_id)
             for s in args.layouts.split(","):
                 row = {

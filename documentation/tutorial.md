@@ -139,11 +139,15 @@ Query speed (Rally) and update replay are under construction.
 
 ## Experiments
 
-The experiments answer three research questions:
+The main question of this research:
+
+> How do alternative Elasticsearch document layouts affect practicality, performance and resource use when analysing software repository activity, and when is each one preferable?
+
+It is answered through three research questions:
 
 | RQ | Question | Answered by |
 |---|---|---|
-| RQ1 Practicality | Which common repository-mining questions can each layout answer exactly, and how much work is left to the researcher? | Capability ratings for the eight queries |
+| RQ1 Practicality | Which common repository-mining questions can each layout answer exactly, and how much work is left to the researcher? | Capability ratings for the nine queries |
 | RQ2 Performance | How do the layouts compare in loading, storage, query and update performance, and how does this change as the data grows? | Load, storage, query and update benchmarks across three tiers |
 | RQ3 Configuration | For the best read layout, how do shard, replica and node counts affect performance, and does Elastic's shard-size guidance hold for this data? | Configuration benchmarks on the best read layout |
 
@@ -172,7 +176,7 @@ Copied fields (S2) do not count as a workaround: their cost is measured by the s
 
 **Update replay** applies January 2025 events, in time order, to a loaded 2024 index. It shows what a change costs in each layout: one document in S1 and S4, a document plus every copy in S2, and a whole pull request in S3. Each repetition starts from the same 2024 index: an untouched, write-blocked copy is kept, and the replay runs on a fresh clone of it.
 
-**Same repositories in every tier.** Every query asks about one repository, and the larger tiers ask about the 10 GB tier's repositories again. A change between tiers then comes from the data around a repository. The 100 GB and 1 TB tiers also ask about their own largest repository, which shows the effect of a repository's size.
+**Same repositories in every tier.** Q1 to Q8 ask about one repository, and the larger tiers ask about the 10 GB tier's repositories again. A change between tiers then comes from the data around a repository. The 100 GB and 1 TB tiers also ask about their own largest repository, which shows the effect of a repository's size.
 
 **Cluster configuration** changes one setting at a time from the baseline, at 1 TB. Loads and queries are measured, not updates:
 
@@ -202,7 +206,7 @@ It runs at 1 TB because smaller tiers give very small shards. A tier is named af
 
 ### Protocol
 
-- Warm-up runs, then 5 repetitions of every test. Each query is timed 200 times per repetition, after 20 warm-up runs. The larger tiers' own largest repository is timed 50 times, because its queries take much longer, so it has no p99.
+- Warm-up runs, then 5 repetitions of every test. Each query is timed 200 times per repetition, after 20 warm-up runs. The larger tiers' own largest repository is timed 50 times, and Q9, which covers the whole tier, 20 times after 5 warm-up runs. These take much longer, so they have no p99. Q9 is not part of the throughput test.
 - Layouts are interleaved rather than run back to back, so a slow period on the hardware does not land on one layout.
 - Only warm runs are measured. The queries repeat, so after the warm-up their data is in memory whatever the tier. The request cache is off, so every answer is worked out again.
 - Every index is merged to one segment per shard after loading, so chance differences between loads do not affect the queries.
@@ -211,7 +215,7 @@ It runs at 1 TB because smaller tiers give very small shards. A tier is named af
 
 ### Hypotheses
 
-Written before any real measurement, and reported as confirmed or not. Hypotheses 1 to 4 date from November 2026, before the first cluster run. Hypotheses 5 and 6 were rewritten in December 2026, after short development runs on one day of data, when a review showed that the old versions could not be tested:
+Written before any real measurement, and reported as confirmed or not. Hypotheses 1 to 4 date from November 2026, before the first cluster run. Hypothesis 7 was added with Q9, before Q9 had run on any layout. Hypotheses 5 and 6 were rewritten in December 2026, after short development runs on one day of data, when a review showed that the old versions could not be tested:
 
 1. S2 is fastest on one-hop reads (Q2, Q3), but slowest to update and largest on disk, because every child repeats its parent's fields.
 2. S3 is fast for reads within one issue or PR, but has the most expensive updates, because changing any child re-indexes the whole document. On the largest repositories, it reaches Elasticsearch's nested limit.
@@ -219,6 +223,7 @@ Written before any real measurement, and reported as confirmed or not. Hypothese
 4. S4 stores and updates like S1, but hits the ES\|QL row limit on the largest repositories for queries that return a row per PR or issue (Q2, Q4, Q6).
 5. For the same repositories, query time grows little from 10 GB to 1 TB, while the cost of an update grows more, most of all in S3.
 6. For RQ3, one large shard answers single queries fastest, because each query asks about one repository but goes to every shard. Four shards load faster and handle more queries at once. Going from 2 to 4 nodes improves query throughput.
+7. For Q9, S1 is by far the slowest, because it joins every repository in Python. Unlike the other queries, Q9 gets slower as the tier grows, in every layout.
 
 ## Tests
 
