@@ -3,13 +3,13 @@
 set -euo pipefail
 
 REPO_URL="https://github.com/STASER-Lab/Patrik-HonoursThesis.git"
-SSH_OPTS=(-o StrictHostKeyChecking=accept-new -o ConnectTimeout=10)
 
 cd "$(dirname "$0")"
-TOOLING_PUBLIC=$(tofu -chdir=../opentofu output -raw tooling_public_ip)
-VOLUME_ID=$(tofu -chdir=../opentofu output -raw tooling_volume_id)
+# shellcheck source=cluster/kubernetes/common.sh
+source common.sh
+VOLUME_ID=$(cluster_output -raw tooling_volume_id)
 
-ssh "${SSH_OPTS[@]}" "ubuntu@$TOOLING_PUBLIC" bash -s -- "$REPO_URL" "$VOLUME_ID" <<'REMOTE'
+tooling bash -s -- "$REPO_URL" "$VOLUME_ID" <<'REMOTE'
 set -euo pipefail
 REPO_URL=$1
 VOLUME_ID=$2

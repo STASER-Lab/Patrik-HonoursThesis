@@ -2,16 +2,13 @@
 # Create the Elasticsearch cluster connected to the snapshot bucket in cluster/storage.
 set -euo pipefail
 
-SSH_OPTS=(-o StrictHostKeyChecking=accept-new -o ConnectTimeout=10)
-
 cd "$(dirname "$0")"
-TOOLING_PUBLIC=$(tofu -chdir=../opentofu output -raw tooling_public_ip)
+# shellcheck source=cluster/kubernetes/common.sh
+source common.sh
 BUCKET=$(tofu -chdir=../storage output -raw bucket_name)
 [ -n "$BUCKET" ] || { echo "No bucket name" >&2; exit 1; }
 KEYS_FILE="$HOME/.config/openstack/s3-keys.json"
 [ -f "$KEYS_FILE" ] || { echo "Missing $KEYS_FILE" >&2; exit 1; }
-# shellcheck disable=SC2029
-tooling() { ssh "${SSH_OPTS[@]}" "ubuntu@$TOOLING_PUBLIC" "$@"; }
 
 echo "==> S3 keys -> Kubernetes secret hons-s3-credentials"
 # shellcheck disable=SC2016
