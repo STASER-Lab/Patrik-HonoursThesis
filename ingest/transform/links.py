@@ -9,40 +9,35 @@ from __future__ import annotations
 import re
 from collections import Counter
 
-KEYWORDS = {
-    "close": "close",
-    "closes": "close",
-    "closed": "close",
-    "fix": "fix",
-    "fixes": "fix",
-    "fixed": "fix",
-    "resolve": "resolve",
-    "resolves": "resolve",
-    "resolved": "resolve",
-}
+from .fold import Folder, key
 
-# A keyword followed by #N, owner/repo#N, or an issue or PR URL
-_LINK = re.compile(
-    r"(?<![\w-])(?P<kw>close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s*:?\s*"
-    r"(?:"
-    r"(?:https?://github\.com/(?P<url_repo>[\w.-]+/[\w.-]+)/(?:issues|pull)/(?P<url_num>\d{1,18}))"
-    r"|(?P<repo>[\w.-]+/[\w.-]+)?#(?P<num>\d{1,18})"
-    r")(?!\d)",
-    re.IGNORECASE,
+KEYWORDS = ("close", "fix", "resolve")
+
+# People also type numbers too large for Elasticsearch to store (over 18 digits): these
+# are not links
+_REFERENCE = re.compile(
+    r"""
+    (?<![\w-]) (?P<keyword> close[sd]? | fix(?:e[sd])? | resolve[sd]? ) \s*:?\s*
+    (?:
+        https?://github\.com/ (?P<url_repo> [\w.-]+/[\w.-]+ )
+        /(?:issues|pull)/ (?P<url_number> \d{1,18} )
+      |
+        (?P<repo> [\w.-]+/[\w.-]+ )? \# (?P<number> \d{1,18} )
+    )
+    (?!\d)
+    """,
+    re.IGNORECASE | re.VERBOSE,
 )
 
 
 def find_references(body: str | None) -> list[tuple[str, str | None, int]]:
     """Each closing reference as (keyword, repository if named, number)"""
-    if not body:
-        return []
-    out = []
-    for m in _LINK.finditer(body):
-        keyword = KEYWORDS[m.group("kw").lower()]
-        repo = m.group("url_repo") or m.group("repo")
-        number = int(m.group("url_num") or m.group("num"))
-        out.append((keyword, repo, number))
-    return out
+    references = []
+    for m in _REFERENCE.finditer(body or ""):
+        keyword = next(k for k in KEYWORDS if m["keyword"].lower().startswith(k))
+        number = int(m["url_number"] or m["number"])
+        references.append((keyword, m["url_repo"] or m["repo"], number))
+    return references
 
 
 def links_for(
@@ -54,25 +49,26 @@ def links_for(
     references are skipped. Shared by the batch build and the update replay.
     """
     stats = Counter() if stats is None else stats
-    out: dict[str, dict] = {}
-    refs = find_references(pr.get("body"))
-    stats["prs_with_references"] += bool(refs)
-    for keyword, repo, number in refs:
+    links: dict[str, dict] = {}
+    references = find_references(pr.get("body"))
+    stats["prs_with_references"] += bool(references)
+    for keyword, repo, number in references:
         if repo is not None and repo.lower() != repo_name:
             stats["cross_repo_skipped"] += 1
             continue
-        target = f"{pr['repo_id']}/{number}"
+        target = key(pr["repo_id"], number)
         if target == pr["pr_key"]:
             stats["self_reference_skipped"] += 1
             continue
         link_key = f"{pr['pr_key']}->{number}"
-        if link_key in out:
+        if link_key in links:
             stats["duplicate_skipped"] += 1
             continue
-        target_type = (
-            "issue" if target in issues else "pr" if target in prs else "unknown"
-        )
-        out[link_key] = {
+        if target in issues:
+            target_type = "issue"
+        else:
+            target_type = "pr" if target in prs else "unknown"
+        links[link_key] = {
             "link_key": link_key,
             "repo_id": pr["repo_id"],
             "pr_key": pr["pr_key"],
@@ -82,24 +78,20 @@ def links_for(
             "target_type": target_type,
         }
         stats[f"target_{target_type}"] += 1
-    return out
+    return links
 
 
-def add_links(folder) -> dict:
+def add_links(folder: Folder) -> dict[str, int]:
     """Add a link for each number a PR body closes in its own repository.
 
     Run only once every event is folded: a link's target_type depends on which issues
     and PRs exist.
     """
-    repo_names = {
-        rid: r.get("name", "").lower()
-        for rid, r in folder.records["repository"].items()
-    }
+    repositories, links = folder.records["repository"], folder.records["link"]
     issues, prs = folder.records["issue"], folder.records["pull_request"]
-    links = folder.records["link"]
     stats: Counter[str] = Counter()
     for pr in prs.values():
-        name = repo_names.get(pr["repo_id"])
-        links.update(links_for(pr, name, issues, prs, stats))
+        repo_name = repositories[pr["repo_id"]]["name"].lower()
+        links.update(links_for(pr, repo_name, issues, prs, stats))
     stats["links"] = len(links)
     return dict(stats)
