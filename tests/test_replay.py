@@ -17,13 +17,16 @@ from ingest.transform.links import add_links
 
 from .factories import (
     ALICE,
+    BOB,
     REPO,
     T24,
     T25,
     comment_on_pr,
+    ev,
     in_repo,
     issue_event,
     pr_event,
+    pr_obj,
     review_event,
     two_repos,
     write_gz,
@@ -165,6 +168,15 @@ def test_rename_relinks_owner_repo_references():
         ("index", "link", "10/5->7"),
     }
     assert targets(w["s3"])[-1] == ("index", "pull_request", "10/5")
+
+
+def test_a_new_review_comment_does_not_replace_a_comment_with_its_id():
+    payload = comment_on_pr(19, at=T25, cid=77)["payload"]
+    payload = {"pull_request": pr_obj(), "comment": payload["comment"]}
+    w = writes(ev(19, "PullRequestReviewCommentEvent", T25, payload, actor=BOB))
+    assert ("index", "comment", "r77") in targets(w["s1"])
+    nested = json.loads(w["s3"][0][1])["comments"]
+    assert [c["kind"] for c in nested] == ["issue_comment", "review_comment"]
 
 
 def test_hours_are_ordered_numerically(tmp_path):

@@ -25,8 +25,8 @@ KEYWORDS = {
 _LINK = re.compile(
     r"(?<![\w-])(?P<kw>close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s*:?\s*"
     r"(?:"
-    r"(?:https?://github\.com/(?P<url_repo>[\w.-]+/[\w.-]+)/(?:issues|pull)/(?P<url_num>\d+))"
-    r"|(?P<repo>[\w.-]+/[\w.-]+)?#(?P<num>\d+)"
+    r"(?:https?://github\.com/(?P<url_repo>[\w.-]+/[\w.-]+)/(?:issues|pull)/(?P<url_num>\d{1,18}))"
+    r"|(?P<repo>[\w.-]+/[\w.-]+)?#(?P<num>\d{1,18})"
     r")(?!\d)",
     re.IGNORECASE,
 )
