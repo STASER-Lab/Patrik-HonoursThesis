@@ -1,5 +1,3 @@
-# Which OpenTofu and provider versions this configuration needs.
-
 terraform {
   required_version = ">= 1.8"
 

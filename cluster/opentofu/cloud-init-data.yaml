@@ -1,18 +1,17 @@
 #cloud-config
+# First-boot setup for the data VMs.
 
-# System updates
 package_update: true
 package_upgrade: true
 package_reboot_if_required: true
 
-# 2. ES kernel configuration
+# Elasticsearch maps its index files into memory and needs more maps than the default
 write_files:
   - path: /etc/sysctl.d/99-elasticsearch.conf
     content: |
       vm.max_map_count = 262144
 
-
-# 3. Mount the local disk at /data. OpenStack has already formatted it as ext4.
+# The local disk, for Elasticsearch's data. OpenStack has already formatted it as ext4.
 # install-k3s.sh stops if it is not mounted.
 mounts:
   - [ephemeral0, /data, ext4, "defaults,noatime,nofail", "0", "2"]

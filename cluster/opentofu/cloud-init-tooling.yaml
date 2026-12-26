@@ -1,16 +1,14 @@
 #cloud-config
 # First-boot setup for the tooling VM.
-# Changes to user-data may require VM replacement.
 
-# 1. Operating system updates
 package_update: true
 package_upgrade: true
 package_reboot_if_required: true
 
-# 2. Mount the local disk at /scratch, for temporary files. OpenStack has already
-# formatted it as ext4. install-k3s.sh stops if it is not mounted.
-# The persistent volume is NOT set up here: it is attached after the VM is created,
-# and setup-tooling.sh mounts it at /data.
+# The local disk, for temporary files. OpenStack has already formatted it as ext4.
+# install-k3s.sh stops if it is not mounted.
+# The persistent volume is attached after the VM is created, so setup-tooling.sh mounts
+# it at /data instead.
 mounts:
   - [ephemeral0, /scratch, ext4, "defaults,noatime,nofail", "0", "2"]
 
