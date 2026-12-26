@@ -1,10 +1,12 @@
 -- Raw size of the five event types in 2024, estimated from one Wednesday per month.
--- A lower bound: BYTE_LENGTH(payload) leaves out the rest of each event's JSON.
+-- Wednesdays are busier than the average day, so est_2024_tb is too high: profile.md
+-- corrects it with the real number of events. Sizes count the payload only, which leaves
+-- out a small part of each event's JSON.
 WITH sample AS (
   SELECT type, BYTE_LENGTH(payload) AS payload_bytes
   FROM `githubarchive.day.2024*`
-  WHERE _TABLE_SUFFIX IN ('0110','0214','0313','0410','0515','0612',
-                          '0710','0814','0911','1016','1113','1211')
+  WHERE _TABLE_SUFFIX IN ('0110', '0214', '0313', '0410', '0515', '0612',
+                          '0710', '0814', '0911', '1016', '1113', '1211')
     AND type IN ('IssuesEvent', 'PullRequestEvent', 'IssueCommentEvent',
                  'PullRequestReviewEvent', 'PullRequestReviewCommentEvent')
 )
