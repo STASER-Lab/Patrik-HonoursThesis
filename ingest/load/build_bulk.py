@@ -14,18 +14,26 @@ from pathlib import Path
 
 from ingest.cli import add_buckets, check_buckets
 from ingest.paths import tier_dir
+from ingest.transform.fold import ENTITIES, comment_key
 
 from .mappings import LAYOUTS, S2_COPIED, S2_LINK_COPIED
 
-ID_FIELD = {
+_KEY_FIELD = {
     "repository": "repo_id",
     "person": "person_id",
     "issue": "issue_key",
     "pull_request": "pr_key",
-    "comment": "comment_id",
     "review": "review_id",
     "link": "link_key",
 }
+
+
+def record_key(entity: str, record: dict) -> str | int:
+    """What identifies a record, as in Folder.records"""
+    if entity == "comment":
+        return comment_key(record["kind"], record["comment_id"])
+    return record[_KEY_FIELD[entity]]
+
 
 # Entities S2 and S3 combine across records. Each carries repo_id, and every parent
 # key lies in the child's repository, so splitting by repo_id keeps families whole.
@@ -102,10 +110,10 @@ def documents(
     if buckets < 1:
         raise ValueError("buckets must be at least 1")
 
-    plain = ID_FIELD if layout in ("s1", "s4") else ("repository", "person")
+    plain = ENTITIES if layout in ("s1", "s4") else ("repository", "person")
     for entity in plain:
         for r in read_records(records_dir, entity):
-            yield entity, str(r[ID_FIELD[entity]]), r
+            yield entity, str(record_key(entity, r)), r
     if layout in ("s1", "s4"):
         return
 
@@ -130,7 +138,11 @@ def _s2_linked(read: Callable[[str], Iterator[dict]]) -> Iterator[tuple]:
         yield "pull_request", k, pr
     for c in read("comment"):
         parents = prs if c["parent_type"] == "pr" else issues
-        yield "comment", str(c["comment_id"]), copy_parent(c, parents[c["parent_key"]])
+        yield (
+            "comment",
+            record_key("comment", c),
+            copy_parent(c, parents[c["parent_key"]]),
+        )
     for r in read("review"):
         yield "review", str(r["review_id"]), copy_parent(r, prs[r["pr_key"]])
     for ln in read("link"):

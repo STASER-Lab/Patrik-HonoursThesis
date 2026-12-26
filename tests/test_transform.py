@@ -89,7 +89,7 @@ def test_latest_wins_even_when_events_arrive_out_of_order():
 
 def test_issue_comment_on_pr_links_by_number():
     f = fold(pr_event(), comment_on_pr())
-    c = f.records["comment"][77]
+    c = f.records["comment"]["77"]
     assert (c["parent_type"], c["parent_key"], c["kind"]) == (
         "pr",
         "10/5",
@@ -107,7 +107,7 @@ def test_comment_alone_creates_parent_pr_from_snapshot():
 
 def test_issue_comment_on_issue():
     f = fold(comment_on_issue())
-    assert f.records["comment"][77]["parent_type"] == "issue"
+    assert f.records["comment"]["77"]["parent_type"] == "issue"
     assert "10/5" in f.records["issue"] and not f.records["pull_request"]
 
 
@@ -130,7 +130,7 @@ def test_latest_comment_version_wins_even_when_read_first():
     new = comment_on_pr(8, at="2024-01-10T11:00:00Z")
     new["created_at"] = "2024-01-10T12:00:00Z"
     new["payload"]["comment"]["body"] = "edited"
-    assert fold(new, old).records["comment"][77]["body"] == "edited"
+    assert fold(new, old).records["comment"]["77"]["body"] == "edited"
 
 
 def test_review_comment_is_a_pr_comment():
@@ -150,8 +150,22 @@ def test_review_comment_is_a_pr_comment():
         },
         actor=BOB,
     )
-    c = fold(e).records["comment"][88]
+    c = fold(e).records["comment"]["r88"]
     assert c["kind"] == "review_comment" and c["parent_key"] == "10/5"
+
+
+def test_the_two_kinds_of_comments_can_share_an_id():
+    review_comment = ev(
+        6,
+        "PullRequestReviewCommentEvent",
+        "2024-12-14T00:00:00Z",
+        {"pull_request": pr_obj(), "comment": comment_on_pr()["payload"]["comment"]},
+    )
+    comments = fold(comment_on_pr(), review_comment).records["comment"].values()
+    assert [(c["kind"], c["comment_id"]) for c in comments] == [
+        ("issue_comment", 77),
+        ("review_comment", 77),
+    ]
 
 
 def test_bot_flag():
@@ -215,6 +229,8 @@ def test_non_matches():
     assert find_references("prefix #1, unfixed #2, see #4, fixes, #5") == []
     assert find_references("Fixes #1, #2") == [("fix", None, 1)]
     assert find_references(None) == []
+    # Elasticsearch cannot store it as a number
+    assert find_references("fixes #2904823942830498320948902") == []
 
 
 def test_add_links_types_targets_and_skips():

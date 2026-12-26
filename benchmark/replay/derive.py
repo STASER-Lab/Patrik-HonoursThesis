@@ -30,13 +30,13 @@ from pathlib import Path
 from ingest.cli import add_buckets, check_buckets, read_repo_list, require_repo_list
 from ingest.common import get
 from ingest.load.build_bulk import (
-    ID_FIELD,
     LINKED,
     NESTED_LIMIT,
     copy_link_parents,
     copy_parent,
     nested_count,
     read_records,
+    record_key,
     s3_issue,
     s3_pr,
     spill,
@@ -44,7 +44,7 @@ from ingest.load.build_bulk import (
 from ingest.load.mappings import LAYOUTS, entity_mappings, index_name
 from ingest.paths import tier_dir
 from ingest.transform.build_records import accepted
-from ingest.transform.fold import ENTITIES, Folder, key
+from ingest.transform.fold import ENTITIES, Folder, comment_key, key
 from ingest.transform.links import links_for
 from ingest.transform.screen import Screen
 from ingest.transform.validate import Validator
@@ -94,7 +94,7 @@ class State:
         recs = self.folder.records
         for entity in ENTITIES:
             for r in records.get(entity, ()):
-                recs[entity][r[ID_FIELD[entity]]] = r
+                recs[entity][record_key(entity, r)] = r
         self.comments = defaultdict(list)  # ("issue"|"pr", parent key) -> ids
         self.reviews = defaultdict(list)  # pr key -> ids
         self.links_of = defaultdict(set)  # pr key -> link keys
@@ -223,13 +223,16 @@ class Deriver:
                 "pull_request" if is_pr else "issue",
                 key(rid, payload["issue"]["number"]),
             )
-            child = ("comment", payload["comment"]["id"])
+            child = ("comment", comment_key("issue_comment", payload["comment"]["id"]))
         else:
             parent = ("pull_request", key(rid, payload["pull_request"]["number"]))
             if event_type == "PullRequestReviewEvent":
                 child = ("review", payload["review"]["id"])
             elif event_type == "PullRequestReviewCommentEvent":
-                child = ("comment", payload["comment"]["id"])
+                child = (
+                    "comment",
+                    comment_key("review_comment", payload["comment"]["id"]),
+                )
         return parent, child
 
     def apply(self, ev: dict) -> tuple[dict, dict, dict[str, list]]:

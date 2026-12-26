@@ -30,6 +30,12 @@ def key(repo_id: int, number: int) -> str:
     return f"{repo_id}/{number}"
 
 
+def comment_key(kind: str, comment_id: int) -> str:
+    """GitHub numbers conversation and review comments separately, so one of each can
+    share an id"""
+    return f"r{comment_id}" if kind == "review_comment" else str(comment_id)
+
+
 @dataclass
 class Folder:
     records: dict[str, dict[Any, dict]] = field(
@@ -119,7 +125,7 @@ class Folder:
     ) -> None:
         self._upsert(
             "comment",
-            c["id"],
+            comment_key(kind, c["id"]),
             version,
             {
                 "comment_id": c["id"],
