@@ -4,17 +4,12 @@ set -euo pipefail
 
 K3S_VERSION="v1.35.10+k3s1"
 
-SSH_OPTS=(-o StrictHostKeyChecking=accept-new -o ConnectTimeout=10)
-
 cd "$(dirname "$0")"
-TOFU=(tofu -chdir=../opentofu)
-TOOLING_PUBLIC=$("${TOFU[@]}" output -raw tooling_public_ip)
-TOOLING_PRIVATE=$("${TOFU[@]}" output -raw tooling_private_ip)
-DATA_NODES=$("${TOFU[@]}" output -json data_private_ips |
+# shellcheck source=cluster/kubernetes/common.sh
+source common.sh
+TOOLING_PRIVATE=$(cluster_output -raw tooling_private_ip)
+DATA_NODES=$(cluster_output -json data_private_ips |
   python3 -c 'import json, sys; print(" ".join(f"{k}={v}" for k, v in json.load(sys.stdin).items()))')
-
-# shellcheck disable=SC2029
-tooling() { ssh "${SSH_OPTS[@]}" "ubuntu@$TOOLING_PUBLIC" "$@"; }
 
 # On first boot a VM installs updates and may reboot, which would cut off this script
 wait_first_boot() {
@@ -38,15 +33,14 @@ wait_first_boot() {
 echo "==> Waiting for the first boot to finish"
 wait_first_boot tooling tooling
 for entry in $DATA_NODES; do
-  wait_first_boot "${entry%%=*}" \
-    ssh "${SSH_OPTS[@]}" -J "ubuntu@$TOOLING_PUBLIC" "ubuntu@${entry#*=}"
+  wait_first_boot "${entry%%=*}" data_vm "${entry#*=}"
 done
 
 echo "==> Local disks are mounted"
 # Otherwise the data would go to the small system disk without any error
 tooling mountpoint /scratch
 for entry in $DATA_NODES; do
-  ssh "${SSH_OPTS[@]}" -J "ubuntu@$TOOLING_PUBLIC" "ubuntu@${entry#*=}" mountpoint /data
+  data_vm "${entry#*=}" mountpoint /data
 done
 
 echo "==> k3s server on tooling ($TOOLING_PRIVATE)"
@@ -65,7 +59,7 @@ for entry in $DATA_NODES; do
   name=${entry%%=*}
   ip=${entry#*=}
   echo "==> k3s agent on $name ($ip)"
-  ssh "${SSH_OPTS[@]}" -J "ubuntu@$TOOLING_PUBLIC" "ubuntu@$ip" \
+  data_vm "$ip" \
     "read -r TOKEN; curl -sfL https://get.k3s.io | sudo K3S_URL='https://$TOOLING_PRIVATE:6443' \
       K3S_TOKEN=\"\$TOKEN\" INSTALL_K3S_VERSION='$K3S_VERSION' sh -s - agent \
       --node-ip '$ip' \

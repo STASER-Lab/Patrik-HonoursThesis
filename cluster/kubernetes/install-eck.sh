@@ -4,12 +4,11 @@ set -euo pipefail
 
 ECK_VERSION="3.5.0"
 
-SSH_OPTS=(-o StrictHostKeyChecking=accept-new -o ConnectTimeout=10)
-
 cd "$(dirname "$0")"
-TOOLING_PUBLIC=$(tofu -chdir=../opentofu output -raw tooling_public_ip)
+# shellcheck source=cluster/kubernetes/common.sh
+source common.sh
 
-ssh "${SSH_OPTS[@]}" "ubuntu@$TOOLING_PUBLIC" bash -s -- "$ECK_VERSION" <<'REMOTE'
+tooling bash -s -- "$ECK_VERSION" <<'REMOTE'
 set -euo pipefail
 BASE="https://download.elastic.co/downloads/eck/$1"
 k() { sudo k3s kubectl "$@"; }

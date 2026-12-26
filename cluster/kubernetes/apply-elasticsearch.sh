@@ -20,11 +20,10 @@ elif [ -z "$NODES" ] || [ -z "$MEMORY" ] || [ -z "$HEAP" ]; then
   exit 2
 fi
 
-SSH_OPTS=(-o StrictHostKeyChecking=accept-new -o ConnectTimeout=10)
-
 cd "$(dirname "$0")"
-TOOLING_PUBLIC=$(tofu -chdir=../opentofu output -raw tooling_public_ip)
-VMS=$(tofu -chdir=../opentofu output -json data_private_ips |
+# shellcheck source=cluster/kubernetes/common.sh
+source common.sh
+VMS=$(cluster_output -json data_private_ips |
   python3 -c 'import json, sys; print(len(json.load(sys.stdin)))')
 # Each node needs its own data VM (pod anti-affinity)
 if [ "$NODES" -gt "$VMS" ]; then
@@ -32,8 +31,6 @@ if [ "$NODES" -gt "$VMS" ]; then
   exit 1
 fi
 SPEC=$(python3 render-elasticsearch.py --nodes "$NODES" --memory "$MEMORY" --heap "$HEAP")
-# shellcheck disable=SC2029
-tooling() { ssh "${SSH_OPTS[@]}" "ubuntu@$TOOLING_PUBLIC" "$@"; }
 
 echo "==> Applying elasticsearch.yaml: $NODES nodes, memory $MEMORY, heap $HEAP"
 tooling sudo k3s kubectl apply -f - <<< "$SPEC"
