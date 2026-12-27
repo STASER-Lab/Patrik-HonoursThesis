@@ -13,10 +13,12 @@ from .common import (
     distinct,
     esql_rows,
     esql_window,
+    has_parent,
     human_prs,
     in_repo,
     index_name,
     reference_prs,
+    relation,
     search_all,
     share,
     window_filter,
@@ -43,6 +45,17 @@ def informative(answer: dict) -> bool:
     return answer["merged"] > 0 and answer["reviewed"] > 0
 
 
+def _join(prs: list[dict], reviewers: list[dict]) -> dict:
+    """The answer from the merged PRs and each PR's human reviewers"""
+    authors = {p["pr_key"]: p["author_id"] for p in prs}
+    reviewed = {
+        b["key"]["pr"]
+        for b in reviewers
+        if authors.get(b["key"]["pr"]) not in (None, b["key"]["who"])
+    }
+    return _answer(len(authors), len(reviewed))
+
+
 def s1(es, tier: str, repo_id: int) -> tuple[dict, int]:
     prs, n1 = search_all(
         es,
@@ -51,19 +64,13 @@ def s1(es, tier: str, repo_id: int) -> tuple[dict, int]:
         ["pr_key", "author_id"],
         "pr_key",
     )
-    authors = {p["pr_key"]: p["author_id"] for p in prs}
-    buckets, n2 = composite_all(
+    reviewers, n2 = composite_all(
         es,
         index_name("s1", tier, "review"),
         all_of(in_repo(repo_id), HUMAN),
         {"pr": "pr_key", "who": "author_id"},
     )
-    reviewed = {
-        b["key"]["pr"]
-        for b in buckets
-        if authors.get(b["key"]["pr"]) not in (None, b["key"]["who"])
-    }
-    return _answer(len(authors), len(reviewed)), n1 + n2
+    return _join(prs, reviewers), n1 + n2
 
 
 def s2(es, tier: str, repo_id: int) -> tuple[dict, int]:
@@ -137,3 +144,22 @@ def s4(es, tier: str, repo_id: int) -> tuple[dict, int]:
         | STATS merged = COUNT(*)""",
     )
     return _answer(merged[0]["merged"], reviewed[0]["reviewed"] if reviewed else 0), 2
+
+
+def s5(es, tier: str, repo_id: int) -> tuple[dict, int]:
+    index = index_name("s5", tier, "review")
+    merged = human_prs(repo_id, "merged_at")
+    prs, n1 = search_all(
+        es,
+        index,
+        all_of(merged, relation("pull_request")),
+        ["pr_key", "author_id"],
+        "pr_key",
+    )
+    reviewers, n2 = composite_all(
+        es,
+        index,
+        all_of(in_repo(repo_id), HUMAN, relation("review"), has_parent(merged)),
+        {"pr": "pr_key", "who": "author_id"},
+    )
+    return _join(prs, reviewers), n1 + n2

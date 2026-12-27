@@ -47,9 +47,9 @@ def test_rally_interleaves_layouts_and_skips_limit():
     status = _status(_rows({"small": 1}))
     status[("q1", "s4", 1)] = "limit"
     combos = params.combinations({"small": 1}, status, LAYOUTS, repetition=1)
-    assert [c["layout"] for c in combos[:3]] == ["s2", "s3", "s1"]
+    assert [c["layout"] for c in combos[:4]] == ["s2", "s3", "s5", "s1"]
     assert ("q1", "s4") not in {(c["query"], c["layout"]) for c in combos}
-    assert len(combos) == (8 + 1) * 4 - 1
+    assert len(combos) == (8 + 1) * 5 - 1
 
 
 def test_rally_refuses_unverified_answers():

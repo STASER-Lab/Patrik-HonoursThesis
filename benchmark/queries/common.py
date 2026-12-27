@@ -9,6 +9,8 @@ from ingest.load.mappings import index_name
 WINDOW_START = "2024-01-01T00:00:00Z"
 WINDOW_END = "2025-01-01T00:00:00Z"  # queries only ever run on the 2024 data
 ESQL_LIMIT = 10_000  # esql.query.result_truncation_max_size default
+# Hits or buckets per request: the most hits Elasticsearch returns by default
+PAGE = 10_000
 
 HUMAN = {"term": {"author_is_bot": False}}
 CLOSING_LINK = {"term": {"target_type": "issue"}}
@@ -24,8 +26,8 @@ NOT_PARENT_AUTHOR = {
 
 
 def index_names(layout: str, tier: str, *entities: str) -> str:
-    """Several indexes, as one request names them"""
-    return ",".join(index_name(layout, tier, e) for e in entities)
+    """The indexes that hold `entities`, as one request names them"""
+    return ",".join(dict.fromkeys(index_name(layout, tier, e) for e in entities))
 
 
 def in_window(ts: str | None) -> bool:
@@ -76,6 +78,21 @@ def human_prs(repo_id: int, time_field: str) -> dict:
     return all_of(in_repo(repo_id), window_filter(time_field), HUMAN)
 
 
+def relation(*names: str) -> dict:
+    """S5 only: documents of these kinds. All share one index."""
+    return {"terms": {"relation": list(names)}}
+
+
+def has_parent(*filters: dict) -> dict:
+    """S5 only: children of the PRs that pass `filters`"""
+    return {"has_parent": {"parent_type": "pull_request", "query": all_of(*filters)}}
+
+
+def has_child(kind: str, *filters: dict) -> dict:
+    """S5 only: PRs with a child of this kind that passes `filters`"""
+    return {"has_child": {"type": kind, "query": all_of(*filters)}}
+
+
 def esql_window(field: str) -> str:
     return (
         f'{field} >= TO_DATETIME("{WINDOW_START}") '
@@ -101,7 +118,7 @@ def per_month(field: str) -> dict:
 
 
 def search_all(
-    es, index: str, query: dict, source: list[str], sort_field: str, page: int = 1000
+    es, index: str, query: dict, source: list[str], sort_field: str, page: int = PAGE
 ) -> tuple[list[dict], int]:
     """Every document for `query` as (documents, requests), paged with search_after.
 
@@ -138,7 +155,7 @@ def composite_all(
     query: dict,
     keys: dict[str, str],
     aggs: dict | None = None,
-    page: int = 1000,
+    page: int = PAGE,
 ) -> tuple[list[dict], int]:
     """Every composite aggregation bucket as (buckets, requests)"""
     buckets, requests, after = [], 0, None

@@ -87,8 +87,9 @@ def test_non_copied_field_change_does_not_touch_s2_children():
     event = pr_event(12, at=T25, body="fixes #9, closes #7")
     event["payload"]["pull_request"]["title"] = "Better title"
     w = writes(event)
-    for s in LAYOUTS:
+    for s in ("s1", "s2", "s3", "s4"):
         assert targets(w[s]) == [("index", "pull_request", "10/5")]
+    assert targets(w["s5"]) == [("index", "thread", "pull_request:10/5")]
 
 
 def test_copied_field_change_rewrites_every_s2_copy():
@@ -122,6 +123,15 @@ def test_body_change_adds_and_deletes_links():
         ("index", "link", "10/5->8"),
         ("delete", "link", "10/5->9"),
     }
+    assert [op[0] for op in w["s5"] if "delete" in op[0]] == [
+        {
+            "delete": {
+                "_index": "s5-t-thread",
+                "_id": "link:10/5->9",
+                "routing": "pull_request:10/5",
+            }
+        }
+    ]
     assert targets(w["s3"]) == [("index", "pull_request", "10/5")]
     assert {ln["number"] for ln in json.loads(w["s3"][0][1])["links"]} == {7, 8}
 

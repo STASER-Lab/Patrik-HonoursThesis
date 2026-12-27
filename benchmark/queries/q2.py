@@ -13,12 +13,14 @@ from .common import (
     composite_all,
     esql_rows,
     esql_window,
+    has_parent,
     human_prs,
     in_repo,
     index_name,
     index_names,
     keep_earliest,
     reference_prs,
+    relation,
     search_all,
     seconds_between,
     window_filter,
@@ -59,7 +61,9 @@ def _pr_list(es, layout: str, tier: str, repo_id: int) -> tuple[dict, int]:
     prs, n = search_all(
         es,
         index_name(layout, tier, "pull_request"),
-        human_prs(repo_id, "created_at"),
+        all_of(human_prs(repo_id, "created_at"), relation("pull_request"))
+        if layout == "s5"
+        else human_prs(repo_id, "created_at"),
         ["pr_key", "author_id", "created_at"],
         "pr_key",
     )
@@ -140,12 +144,41 @@ def _s3(es, tier: str, repo_id: int) -> tuple[dict, dict, int]:
     return prs, first, requests
 
 
+def _s5(es, tier: str, repo_id: int) -> tuple[dict, dict, int]:
+    prs, requests = _pr_list(es, "s5", tier, repo_id)
+    buckets, n = composite_all(
+        es,
+        index_name("s5", tier, "comment"),
+        all_of(
+            in_repo(repo_id),
+            HUMAN,
+            relation("pr_comment", "review"),
+            has_parent(human_prs(repo_id, "created_at")),
+        ),
+        # The join field keeps each child's parent id here
+        {"pr": "relation#pull_request", "who": "author_id"},
+        {
+            "commented": {"min": {"field": "created_at"}},
+            "reviewed": {"min": {"field": "submitted_at"}},
+        },
+    )
+    first: dict = {}
+    for b in buckets:
+        k = b["key"]["pr"].removeprefix("pull_request:")
+        if b["key"]["who"] == prs[k]["author_id"]:
+            continue
+        for kind in ("commented", "reviewed"):
+            if b[kind]["value"] is not None:
+                keep_earliest(first, k, b[kind]["value_as_string"])
+    return prs, first, requests + n
+
+
 def with_prs(
     layout: str, es, tier: str, repo_id: int
 ) -> tuple[dict, dict[str, dict], int]:
-    """(answer, PRs, requests) for S1 to S3. Q4 needs both the answer and the PRs, and
-    fetching the PRs again would time a request that no client needs to make."""
-    fetch = {"s1": _s1, "s2": _s2, "s3": _s3}[layout]
+    """(answer, PRs, requests) for every layout but S4. Q4 needs both the answer and the
+    PRs, and fetching the PRs again would time a request no client needs to make."""
+    fetch = {"s1": _s1, "s2": _s2, "s3": _s3, "s5": _s5}[layout]
     prs, first, n = fetch(es, tier, repo_id)
     return _finish(prs, first), prs, n
 
@@ -194,3 +227,8 @@ def s4(es, tier: str, repo_id: int) -> tuple[dict, int]:
     )
     seconds = {row["pr_key"]: row["seconds"] for row in answered}
     return {k: seconds.get(k) for k in sorted(row["pr_key"] for row in opened)}, 2
+
+
+def s5(es, tier: str, repo_id: int) -> tuple[dict, int]:
+    answer, _, n = with_prs("s5", es, tier, repo_id)
+    return answer, n

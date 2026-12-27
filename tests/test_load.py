@@ -13,8 +13,11 @@ from ingest.load.mappings import (
     LAYOUTS,
     LOOKUP_INDEXES,
     S2_COPIED,
+    THREAD,
+    THREAD_ENTITIES,
     entity_mappings,
     index_definitions,
+    index_name,
 )
 from ingest.transform.fold import Folder
 from ingest.transform.links import add_links
@@ -80,6 +83,14 @@ def test_s4_parents_are_lookup_indexes_and_children_are_not():
         s = d[f"s4-dev-{entity}"]["settings"]["index"]
         assert s["mode"] == "lookup" and "number_of_shards" not in s
     assert d["s4-dev-comment"]["settings"]["index"]["number_of_shards"] == 3
+
+
+def test_s5_keeps_threads_in_one_index_with_every_child_type_related():
+    mappings = entity_mappings("s5")
+    assert set(mappings) == {"repository", "person", THREAD}
+    relations = mappings[THREAD]["properties"]["relation"]["relations"]
+    assert relations["pull_request"] == ["pr_comment", "review", "link"]
+    assert {index_name("s5", "dev", e) for e in THREAD_ENTITIES} == {"s5-dev-thread"}
 
 
 def test_request_cache_is_off_on_every_index():
@@ -153,6 +164,34 @@ def test_bulk_file_format_and_ids(records_dir, tmp_path):
     assert json.loads(lines[0]) == {"index": {"_id": "10/5"}}
     assert json.loads(lines[1])["pr_key"] == "10/5"
     assert s["entities"]["pull_request"]["docs"] == 2
+
+
+def test_s5_children_are_routed_to_their_parent(records_dir, tmp_path):
+    write_bulk("s5", records_dir, tmp_path / "bulk")
+    lines = (tmp_path / "bulk/s5/thread.ndjson").read_text().splitlines()
+    actions = [json.loads(a)["index"] for a in lines[::2]]
+    routing = {a["_id"]: a.get("routing") for a in actions}
+    assert routing == {
+        "issue:10/6": None,
+        "pull_request:10/5": None,
+        "pull_request:10/9": None,
+        "comment:77": "pull_request:10/5",
+        "comment:79": "issue:10/6",
+        "review:55": "pull_request:10/5",
+        "link:10/9->6": "pull_request:10/9",
+    }
+    for action, source in zip(actions, lines[1::2], strict=True):
+        relation = json.loads(source)["relation"]
+        assert relation.get("parent") == action.get("routing")
+
+
+def test_s5_keeps_an_issue_and_a_pr_with_the_same_number(records_dir):
+    """GH Archive holds a few. In one index, the second would replace the first."""
+    issue = json.loads((records_dir / "issue.ndjson").read_text())
+    write_records(records_dir, "issue", [issue | {"issue_key": "10/5", "number": 5}])
+    ids = [doc_id for _, doc_id, _ in documents("s5", records_dir)]
+    assert {"issue:10/5", "pull_request:10/5"} <= set(ids)
+    assert len(ids) == len(set(ids))
 
 
 REPOS = (10, 11, 12, 13, 14, 15, 16)

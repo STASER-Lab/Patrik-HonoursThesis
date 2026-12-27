@@ -30,8 +30,8 @@ from pathlib import Path
 from ingest.cli import add_buckets, check_buckets, read_repo_list, require_repo_list
 from ingest.common import get
 from ingest.load.build_bulk import (
-    LINKED,
     NESTED_LIMIT,
+    bulk_target,
     copy_link_parents,
     copy_parent,
     nested_count,
@@ -39,9 +39,16 @@ from ingest.load.build_bulk import (
     record_key,
     s3_issue,
     s3_pr,
+    s5_document,
+    s5_id,
     spill,
 )
-from ingest.load.mappings import LAYOUTS, entity_mappings, index_name
+from ingest.load.mappings import (
+    LAYOUTS,
+    THREAD_ENTITIES,
+    entity_mappings,
+    index_name,
+)
 from ingest.paths import tier_dir
 from ingest.transform.build_records import accepted
 from ingest.transform.fold import ENTITIES, Folder, comment_key, key
@@ -146,6 +153,8 @@ def document(layout: str, entity: str, k, v: View) -> dict | None:
     r = v.rec(entity, k)
     if r is None:
         return None
+    if layout == "s5" and entity in THREAD_ENTITIES:
+        return s5_document(entity, r)
     if layout == "s2":
         if entity == "comment":
             parent = "pull_request" if r["parent_type"] == "pr" else "issue"
@@ -191,11 +200,14 @@ def _persons(ev: dict) -> list[int]:
 def _op(layout: str, tier: str, entity: str, k, new: dict | None, prev: dict | None):
     """The bulk operation that turns `prev` into `new`, or None if there is none.
     Returns (operation, Lucene docs, source bytes, 1 if over the nested limit)."""
-    meta = {"_index": index_name(layout, tier, entity), "_id": str(k)}
-    if new is None:
-        return ([{"delete": meta}], 1, 0, 0) if prev is not None else None
-    if new == prev:
+    if new == prev:  # also when there was none and there still is none
         return None
+    in_thread = layout == "s5" and entity in THREAD_ENTITIES
+    doc_id = s5_id(entity, k) if in_thread else str(k)
+    target = bulk_target(doc_id, prev if new is None else new)
+    meta = {"_index": index_name(layout, tier, entity)} | target
+    if new is None:
+        return [{"delete": meta}], 1, 0, 0
     src = json.dumps(new, ensure_ascii=False)
     n = nested_count(new) if layout == "s3" else 0
     return [{"index": meta}, src], 1 + n, len(src.encode()), int(n > NESTED_LIMIT)
@@ -410,8 +422,12 @@ class People(Folder):
 
 
 def final_counts(state: State, layout: str, tier: str) -> dict[str, int]:
-    entities = entity_mappings(layout)
-    return {index_name(layout, tier, e): len(state.folder.records[e]) for e in entities}
+    """Documents per index. S3's children are inside their parents, so not counted."""
+    counts = Counter({index_name(layout, tier, e): 0 for e in entity_mappings(layout)})
+    for entity in ENTITIES:
+        if (index := index_name(layout, tier, entity)) in counts:
+            counts[index] += len(state.folder.records[entity])
+    return dict(counts)
 
 
 def _read_gz(path: Path) -> Iterator:
@@ -448,7 +464,7 @@ def run(
         keep = known if keep is None else keep & known
         counts = spill_events(files, keep, spilled, buckets)
         record_dirs = spill(
-            records_dir, spilled / "records", buckets, ("repository", *LINKED)
+            records_dir, spilled / "records", buckets, ("repository", *THREAD_ENTITIES)
         )
         expected = {s: Counter() for s in layouts}
         for i, rdir in enumerate(record_dirs):

@@ -1,4 +1,4 @@
-"""Index settings and strict mappings for the four layouts.
+"""Index settings and strict mappings for the five layouts.
 
 S1  one index per entity. Joins happen in the client.
 S2  as S1, but children carry copies of their parent's fields (`parent_*`. Links
@@ -6,6 +6,8 @@ S2  as S1, but children carry copies of their parent's fields (`parent_*`. Links
 S3  comments, reviews and links are nested in their issue or PR. There are no child
     indexes.
 S4  as S1, with parents as lookup indexes for ES|QL LOOKUP JOIN.
+S5  issues, PRs and their children are separate documents in one index, joined by
+    Elasticsearch's parent-child relation (a `join` field).
 
 Mappings are strict, so an unmapped field fails the load instead of being indexed
 dynamically.
@@ -13,7 +15,7 @@ dynamically.
 
 from __future__ import annotations
 
-LAYOUTS = ("s1", "s2", "s3", "s4")
+LAYOUTS = ("s1", "s2", "s3", "s4", "s5")
 
 # One type per field name in every layout, so layouts are compared like for like
 FIELD_TYPES: dict[str, dict] = {
@@ -103,6 +105,15 @@ S2_LINK_COPIED = {"pr": S2_COPIED, "issue": _ISSUE_COPIED}
 
 LOOKUP_INDEXES = ("pull_request", "issue", "person", "link")
 
+# S5's one index for these entities, and its relations: parent -> children. A child
+# type can have only one parent type, so there are two for comments
+THREAD = "thread"
+THREAD_ENTITIES = ("issue", "pull_request", "comment", "review", "link")
+RELATIONS = {
+    "issue": "issue_comment",
+    "pull_request": ["pr_comment", "review", "link"],
+}
+
 
 def _properties(fields: list[str]) -> dict:
     return {f: dict(FIELD_TYPES[f]) for f in fields}
@@ -131,10 +142,18 @@ def entity_mappings(layout: str) -> dict[str, dict]:
             "properties": _properties(ENTITY_FIELDS["comment"]),
         }
         props["pull_request"] |= nested
+    elif layout == "s5":
+        thread: dict = {"relation": {"type": "join", "relations": RELATIONS}}
+        for entity in THREAD_ENTITIES:
+            thread |= props.pop(entity)
+        props[THREAD] = thread
     return {e: {"dynamic": "strict", "properties": p} for e, p in props.items()}
 
 
 def index_name(layout: str, tier: str, entity: str) -> str:
+    """The index that holds `entity`"""
+    if layout == "s5" and entity in THREAD_ENTITIES:
+        entity = THREAD
     return f"{layout}-{tier}-{entity}"
 
 

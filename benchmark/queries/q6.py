@@ -15,10 +15,13 @@ from .common import (
     distinct,
     esql_rows,
     esql_window,
+    has_child,
+    has_parent,
     in_repo,
     in_window,
     index_name,
     keep_earliest,
+    relation,
     search_all,
     share,
     window_filter,
@@ -68,7 +71,11 @@ def _closed_issues(es, layout: str, tier: str, repo_id: int) -> tuple[dict, int]
     issues, n = search_all(
         es,
         index_name(layout, tier, "issue"),
-        all_of(in_repo(repo_id), window_filter("closed_at")),
+        all_of(
+            in_repo(repo_id),
+            window_filter("closed_at"),
+            *([relation("issue")] if layout == "s5" else []),
+        ),
         ["issue_key", "created_at"],
         "issue_key",
     )
@@ -174,3 +181,34 @@ def s4(es, tier: str, repo_id: int) -> tuple[dict, int]:
         | KEEP issue_key, seconds""",
     )
     return _answer(len(rows), [s for r in rows if (s := r["seconds"]) is not None]), 1
+
+
+def s5(es, tier: str, repo_id: int) -> tuple[dict, int]:
+    # A link's parent is its PR, so its issue has to be joined here
+    closed, n1 = _closed_issues(es, "s5", tier, repo_id)
+    index = index_name("s5", tier, "link")
+    is_merged = {"term": {"merged": True}}
+    links, n2 = search_all(
+        es,
+        index,
+        all_of(
+            in_repo(repo_id),
+            CLOSING_LINK,
+            has_parent(in_repo(repo_id), is_merged),
+        ),
+        ["pr_key", "issue_key"],
+        "link_key",
+    )
+    prs, n3 = search_all(
+        es,
+        index,
+        all_of(
+            in_repo(repo_id),
+            is_merged,
+            has_child("link", in_repo(repo_id), CLOSING_LINK),
+        ),
+        ["pr_key", "merged_at"],
+        "pr_key",
+    )
+    merged = {p["pr_key"]: epoch(p["merged_at"]) for p in prs}
+    return _join(closed, links, merged), n1 + n2 + n3

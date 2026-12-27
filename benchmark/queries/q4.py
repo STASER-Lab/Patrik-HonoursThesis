@@ -51,10 +51,7 @@ def informative(answer: dict) -> bool:
 
 def _dsl(es, layout: str, tier: str, repo_id: int) -> tuple[dict, int]:
     responses, prs, n1 = q2.with_prs(layout, es, tier, repo_id)
-    if layout == "s3":
-        times, n2 = contributors.nested(es, tier, repo_id)
-    else:
-        times, n2 = contributors.flat_indexes(es, layout, tier, repo_id)
+    times, n2 = contributors.activity(es, layout, tier, repo_id)
     return _answer(_first_time(prs, times), responses), n1 + n2
 
 
@@ -90,3 +87,7 @@ def s4(es, tier: str, repo_id: int) -> tuple[dict, int]:
         r["pr_key"]: r["first_time"] for r in rows if r["pr_key"] in responses
     }
     return _answer(first_time, responses), n + 1
+
+
+def s5(es, tier: str, repo_id: int) -> tuple[dict, int]:
+    return _dsl(es, "s5", tier, repo_id)
