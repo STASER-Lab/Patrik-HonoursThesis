@@ -39,17 +39,17 @@ def reference(data, repo_id: int) -> dict:
 
 
 def s1(es, tier: str, repo_id: int) -> tuple[dict, int]:
-    times, n = contributors.flat_indexes(es, "s1", tier, repo_id)
+    times, n = contributors.activity(es, "s1", tier, repo_id)
     return _cohorts(times), n
 
 
 def s2(es, tier: str, repo_id: int) -> tuple[dict, int]:
-    times, n = contributors.flat_indexes(es, "s2", tier, repo_id)
+    times, n = contributors.activity(es, "s2", tier, repo_id)
     return _cohorts(times), n
 
 
 def s3(es, tier: str, repo_id: int) -> tuple[dict, int]:
-    times, n = contributors.nested(es, tier, repo_id)
+    times, n = contributors.activity(es, "s3", tier, repo_id)
     return _cohorts(times), n
 
 
@@ -71,3 +71,8 @@ def s4(es, tier: str, repo_id: int) -> tuple[dict, int]:
         | SORT cohort""",
     )
     return {r["cohort"]: _row(r["newcomers"], r["returned"]) for r in rows}, 1
+
+
+def s5(es, tier: str, repo_id: int) -> tuple[dict, int]:
+    times, n = contributors.activity(es, "s5", tier, repo_id)
+    return _cohorts(times), n

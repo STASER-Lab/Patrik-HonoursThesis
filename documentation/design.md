@@ -62,18 +62,19 @@ The output is one NDJSON (newline-delimited JSON) file per entity in `data/<tier
 
 Load is the last step of the ingest process. It is responsible for indexing the newly built records into Elasticsearch.
 
-Before indexing can happen, the records are turned into bulk files: the format Elasticsearch's Bulk API expects, with one set per layout. `build_bulk.py` handles this, and it is where the four layouts take shape:
+Before indexing can happen, the records are turned into bulk files: the format Elasticsearch's Bulk API expects, with one set per layout. `build_bulk.py` handles this, and it is where the five layouts take shape:
 
 - **S1 (flat):** one index per entity. Queries join related records in the client.
 - **S2 (copied):** like S1, but each child carries copies of its parent's fields (`parent_*`. Links carry `pr_*` and `issue_*`), so a filter on the parent needs no join.
 - **S3 (nested):** comments, reviews and links are nested inside their issue or pull request, so there are no child indexes.
 - **S4 (lookup join):** the same documents as S1, but parents are lookup indexes, joined at query time with ES\|QL's `LOOKUP JOIN`.
+- **S5 (parent-child):** the same records as S1, but issues, pull requests and their children share one index. A `join` field names each child's parent, and Elasticsearch joins them at query time (`has_parent`, `has_child`). A child must be on its parent's shard, so it is routed there.
 
 <img alt="The four layouts" src="assets/images/layouts.png" width="900">
 
 The bulk files and a `summary.json` are saved in `data/<tier>/bulk/<layout>/`. For S3, the summary also counts documents with more nested objects than Elasticsearch's default limit (10,000). Elasticsearch rejects those documents at load, so the count shows where nesting stops scaling.
 
-`mappings.py` completes the picture of how the four layouts are indexed. It is critical to the research project, as it defines the schema (mapping) of every index in every layout, down to each field's type. A field has the same type in every layout, so layouts are compared like for like. The mappings are also strict: a field without a mapping fails the load instead of being added silently.
+`mappings.py` completes the picture of how the five layouts are indexed. It is critical to the research project, as it defines the schema (mapping) of every index in every layout, down to each field's type. A field has the same type in every layout, so layouts are compared like for like. The mappings are also strict: a field without a mapping fails the load instead of being added silently.
 
 With the bulk files built, `index_bulk.py` creates one layout's indexes from `mappings.py`, then sends its bulk files in fixed-size batches. The store is loaded in batches rather than searched while it is written, so refresh (which makes new documents searchable) is turned off during the load. Each index's time covers its bulk requests plus one final refresh, and normal refresh is restored afterwards. It refuses to load into indexes that already hold documents, because that would time updates rather than inserts. `--recreate` replaces them. Once indexing is complete, it confirms every document arrived and saves detailed results to `data/results/`.
 

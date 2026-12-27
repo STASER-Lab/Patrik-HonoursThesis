@@ -155,11 +155,11 @@ It is answered through three research questions:
 
 | Test | RQ | 10 GB | 100 GB | 1 TB |
 |---|---|---|---|---|
-| Capability ratings | 1 | S1–S4 | | |
-| Ingestion speed | 2 | S1–S4 | S1–S4 | Finalists |
-| Storage size | 2 | S1–S4 | S1–S4 | Finalists |
-| Query speed | 2 | S1–S4 | S1–S4 | Finalists |
-| Update replay | 2 | S1–S4 | S1–S4 | Finalists |
+| Capability ratings | 1 | S1–S5 | | |
+| Ingestion speed | 2 | S1–S5 | S1–S5 | Finalists |
+| Storage size | 2 | S1–S5 | S1–S5 | Finalists |
+| Query speed | 2 | S1–S5 | S1–S5 | Finalists |
+| Update replay | 2 | S1–S5 | S1–S5 | Finalists |
 | Cluster configuration | 3 | | | Best read layout |
 
 Finalists are the best layout for reading and the best for updating (highest update throughput). For reading, each layout's p90 latency is divided by the fastest layout's for every pair of query and repository, and the lowest geometric mean of these ratios wins. This way every pair counts equally, whether it takes milliseconds or seconds. The analysis prints each layout's distance from the best on both measures (1 is the best). If one layout wins both, the runner-up with the smallest distance on either measure joins it. A layout that was cut still goes to 1 TB if it was closing the gap from 10 GB to 100 GB.
@@ -174,7 +174,7 @@ Finalists are the best layout for reading and the best for updating (highest upd
 
 Copied fields (S2) do not count as a workaround: their cost is measured by the storage and update tests.
 
-**Update replay** applies January 2025 events, in time order, to a loaded 2024 index. It shows what a change costs in each layout: one document in S1 and S4, a document plus every copy in S2, and a whole pull request in S3. Each repetition starts from the same 2024 index: an untouched, write-blocked copy is kept, and the replay runs on a fresh clone of it.
+**Update replay** applies January 2025 events, in time order, to a loaded 2024 index. It shows what a change costs in each layout: one document in S1, S4 and S5, a document plus every copy in S2, and a whole pull request in S3. Each repetition starts from the same 2024 index: an untouched, write-blocked copy is kept, and the replay runs on a fresh clone of it.
 
 **Same repositories in every tier.** Q1 to Q8 ask about one repository, and the larger tiers ask about the 10 GB tier's repositories again. A change between tiers then comes from the data around a repository. The 100 GB and 1 TB tiers also ask about their own largest repository, which shows the effect of a repository's size.
 
@@ -215,7 +215,7 @@ It runs at 1 TB because smaller tiers give very small shards. A tier is named af
 
 ### Hypotheses
 
-Written before any real measurement, and reported as confirmed or not. Hypotheses 1 to 4 date from November 2026, before the first cluster run. Hypothesis 7 was added with Q9, before Q9 had run on any layout. Hypotheses 5 and 6 were rewritten in December 2026, after short development runs on one day of data, when a review showed that the old versions could not be tested:
+Written before any real measurement, and reported as confirmed or not. Hypotheses 1 to 4 date from November 2026, before the first cluster run. Hypothesis 7 was added with Q9, before Q9 had run on any layout. Hypothesis 8 was added with S5, after the first complete runs of S1 to S4 but before S5 had run on any tier. Hypotheses 5 and 6 were rewritten in December 2026, after short development runs on one day of data, when a review showed that the old versions could not be tested:
 
 1. S2 is fastest on one-hop reads (Q2, Q3), but slowest to update and largest on disk, because every child repeats its parent's fields.
 2. S3 is fast for reads within one issue or PR, but has the most expensive updates, because changing any child re-indexes the whole document. On the largest repositories, it reaches Elasticsearch's nested limit.
@@ -224,6 +224,7 @@ Written before any real measurement, and reported as confirmed or not. Hypothese
 5. For the same repositories, query time grows little from 10 GB to 1 TB, while the cost of an update grows more, most of all in S3.
 6. For RQ3, one large shard answers single queries fastest, because each query asks about one repository but goes to every shard. Four shards load faster and handle more queries at once. Going from 2 to 4 nodes improves query throughput.
 7. For Q9, S1 is by far the slowest, because it joins every repository in Python. Unlike the other queries, Q9 gets slower as the tier grows, in every layout.
+8. S5 loads, stores and updates about like S1, because it holds the same records. Its joins need fewer requests than S1's but are slower than S3's, because they happen at query time. Of the two layouts that join at query time, S5 is faster on small repositories and S4 on the largest.
 
 ## Tests
 

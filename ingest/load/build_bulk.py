@@ -16,7 +16,7 @@ from ingest.cli import add_buckets, check_buckets
 from ingest.paths import tier_dir
 from ingest.transform.fold import ENTITIES, comment_key
 
-from .mappings import LAYOUTS, S2_COPIED, S2_LINK_COPIED
+from .mappings import LAYOUTS, S2_COPIED, S2_LINK_COPIED, THREAD, THREAD_ENTITIES
 
 _KEY_FIELD = {
     "repository": "repo_id",
@@ -34,10 +34,6 @@ def record_key(entity: str, record: dict) -> str | int:
         return comment_key(record["kind"], record["comment_id"])
     return record[_KEY_FIELD[entity]]
 
-
-# Entities S2 and S3 combine across records. Each carries repo_id, and every parent
-# key lies in the child's repository, so splitting by repo_id keeps families whole.
-LINKED = ("issue", "pull_request", "comment", "review", "link")
 
 # Default index.mapping.nested_objects.limit. S3 documents above it are counted, not
 # split, and Elasticsearch rejects them at load.
@@ -66,11 +62,12 @@ def spill(
     records_dir: Path,
     work: Path,
     buckets: int,
-    entities: Iterable[str] = LINKED,
+    entities: Iterable[str] = THREAD_ENTITIES,
     keep: set[int] | None = None,
 ) -> list[Path]:
-    """Split entities (default: the linked ones) into `buckets` gzip directories by
-    repo_id. `keep` limits them to some repositories."""
+    """Split entities into `buckets` gzip directories by repo_id. Every parent key lies
+    in the child's repository, so this keeps families whole. `keep` limits them to some
+    repositories."""
     dirs = [work / str(i) for i in range(buckets)]
     for d in dirs:
         d.mkdir(parents=True)
@@ -98,11 +95,11 @@ def read_bucket(bucket: Path, entity: str) -> Iterator[dict]:
 def documents(
     layout: str, records_dir: Path, buckets: int = 1, work: Path | None = None
 ) -> Iterator[tuple[str, str, dict]]:
-    """Yield (entity, document id, document) for one layout.
+    """Yield (index's entity, document id, document) for one layout.
 
     Document ids are the records' natural keys, so loading twice overwrites rather
     than duplicates. S2 holds every issue and PR of a bucket in memory, and S3 all their
-    children. With buckets > 1 the linked entities are first spilled by repo_id to a
+    children. With buckets > 1 these entities are first spilled by repo_id to a
     temporary folder in `work` and each bucket is built alone.
     """
     if layout not in LAYOUTS:
@@ -115,6 +112,12 @@ def documents(
         for r in read_records(records_dir, entity):
             yield entity, str(record_key(entity, r)), r
     if layout in ("s1", "s4"):
+        return
+    if layout == "s5":
+        for entity in THREAD_ENTITIES:
+            for r in read_records(records_dir, entity):
+                doc_id = s5_id(entity, record_key(entity, r))
+                yield THREAD, doc_id, s5_document(entity, r)
         return
 
     linked = _s2_linked if layout == "s2" else _s3_linked
@@ -178,6 +181,29 @@ def s3_pr(pr: dict, comments: list, reviews: list, links: list) -> dict:
     }
 
 
+def s5_id(entity: str, k: str | int) -> str:
+    """An issue and a PR, or a comment and a review, can have the same key"""
+    return f"{entity}:{k}"
+
+
+def s5_document(entity: str, record: dict) -> dict:
+    """The record with its place in the parent-child relation"""
+    if entity in ("issue", "pull_request"):
+        return record | {"relation": {"name": entity}}
+    parent, name = "pull_request", entity
+    if entity == "comment":
+        name = "pr_comment" if record["parent_type"] == "pr" else "issue_comment"
+        parent = "pull_request" if record["parent_type"] == "pr" else "issue"
+    parent_id = s5_id(parent, record["parent_key" if entity == "comment" else "pr_key"])
+    return record | {"relation": {"name": name, "parent": parent_id}}
+
+
+def bulk_target(doc_id: str, doc: dict) -> dict:
+    """Where a bulk operation writes `doc`. S5 children go to their parent's shard."""
+    parent = doc["relation"].get("parent") if "relation" in doc else None
+    return {"_id": doc_id} | ({"routing": parent} if parent else {})
+
+
 def nested_count(doc: dict) -> int:
     return sum(len(doc.get(key, [])) for key in ("comments", "reviews", "links"))
 
@@ -199,7 +225,7 @@ def write_bulk(
                 files[entity] = open(out / f"{entity}.ndjson", "w")
             src = json.dumps(doc, ensure_ascii=False)
             files[entity].write(
-                json.dumps({"index": {"_id": doc_id}}) + "\n" + src + "\n"
+                json.dumps({"index": bulk_target(doc_id, doc)}) + "\n" + src + "\n"
             )
             stats[entity]["docs"] += 1
             stats[entity]["bytes"] += len(src.encode())

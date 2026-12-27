@@ -14,10 +14,12 @@ from .common import (
     distinct,
     esql_rows,
     esql_window,
+    has_child,
     human_prs,
     in_repo,
     index_name,
     reference_prs,
+    relation,
     search_all,
     share,
     window_filter,
@@ -53,7 +55,10 @@ def reference(data, repo_id: int) -> dict:
     mentioning = {
         c["parent_key"]
         for c in data.records("comment", repo_id)
-        if c["parent_key"] in prs and not c["author_is_bot"] and mentions(c["body"])
+        if c["parent_type"] == "pr"
+        and c["parent_key"] in prs
+        and not c["author_is_bot"]
+        and mentions(c["body"])
     }
     return _answer(len(prs), len(mentioning))
 
@@ -162,3 +167,18 @@ def s4(es, tier: str, repo_id: int) -> tuple[dict, int]:
     return _answer(
         opened[0]["prs"], mentioning[0]["mentioning"] if mentioning else 0
     ), 2
+
+
+def s5(es, tier: str, repo_id: int) -> tuple[dict, int]:
+    human_mention = has_child(
+        "pr_comment", in_repo(repo_id), HUMAN, {"match": {"body": WORD}}
+    )
+    resp = es.search(
+        index=index_name("s5", tier, "pull_request"),
+        size=0,
+        track_total_hits=True,
+        query=all_of(human_prs(repo_id, "created_at"), relation("pull_request")),
+        aggs={"mentioning": {"filter": human_mention}},
+    )
+    opened = resp["hits"]["total"]["value"]
+    return _answer(opened, resp["aggregations"]["mentioning"]["doc_count"]), 1

@@ -10,10 +10,12 @@ from .common import (
     distinct,
     esql_rows,
     esql_window,
+    has_child,
     human_prs,
     in_repo,
     index_name,
     reference_prs,
+    relation,
     search_all,
     share,
     window_filter,
@@ -112,3 +114,15 @@ def s4(es, tier: str, repo_id: int) -> tuple[dict, int]:
         | STATS merged = COUNT(*), closing = SUM(closes)""",
     )
     return _answer(rows[0]["merged"], rows[0]["closing"] or 0), 1
+
+
+def s5(es, tier: str, repo_id: int) -> tuple[dict, int]:
+    resp = es.search(
+        index=index_name("s5", tier, "pull_request"),
+        size=0,
+        track_total_hits=True,
+        query=all_of(human_prs(repo_id, "merged_at"), relation("pull_request")),
+        aggs={"closing": {"filter": has_child("link", in_repo(repo_id), CLOSING_LINK)}},
+    )
+    merged = resp["hits"]["total"]["value"]
+    return _answer(merged, resp["aggregations"]["closing"]["doc_count"]), 1

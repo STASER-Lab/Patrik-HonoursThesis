@@ -7,13 +7,11 @@ from __future__ import annotations
 from collections import defaultdict
 
 from .common import (
-    HUMAN,
+    PAGE,
     all_of,
     composite,
-    composite_all,
     in_repo,
     in_window,
-    index_name,
     index_names,
     parse_time,
     window_filter,
@@ -48,62 +46,45 @@ def reference(data, repo_id: int) -> dict:
     return _finish(times)
 
 
-def _collect(times: dict, buckets: list[dict]) -> None:
-    for b in buckets:
-        times[b["key"]["who"]].add(epoch(b["key"]["t"]))
-
-
-def flat_indexes(es, layout: str, tier: str, repo_id: int) -> tuple[dict, int]:
-    """For layouts with one index per entity: S1 and S2"""
-    times: dict = defaultdict(set)
-    requests = 0
-    for index, field in (
-        (index_names(layout, tier, "issue", "pull_request", "comment"), "created_at"),
-        (index_name(layout, tier, "review"), "submitted_at"),
-    ):
-        buckets, n = composite_all(
-            es,
-            index,
-            all_of(in_repo(repo_id), HUMAN, window_filter(field)),
-            {"who": "author_id", "t": field},
-        )
-        requests += n
-        _collect(times, buckets)
-    return _finish(times), requests
-
-
-def nested(es, tier: str, repo_id: int, page: int = 1000) -> tuple[dict, int]:
-    """For S3, where comments and reviews are nested in their parent. One request
-    aggregates all three, and is repeated only for those with more pages."""
-    fields = {"own": "created_at", "comments": "created_at", "reviews": "submitted_at"}
+def activity(es, layout: str, tier: str, repo_id: int, page: int = PAGE):
+    """`reference` from S1, S2, S3 or S5, as (answer, requests). One request aggregates
+    all kinds of activity, and is repeated only for those with more pages."""
+    if layout == "s3":  # comments and reviews are nested in their parent
+        fields = {"": "created_at", "comments": "created_at", "reviews": "submitted_at"}
+    else:  # only reviews have a submitted_at, and they have no created_at
+        fields = {"": "created_at", "reviews": "submitted_at"}
+    entities = ("issue", "pull_request") if layout == "s3" else tuple(WRITTEN_AT)
     times: dict = defaultdict(set)
     requests = 0
     after: dict = dict.fromkeys(fields)
     while after:
         resp = es.search(
-            index=index_names("s3", tier, "issue", "pull_request"),
+            index=index_names(layout, tier, *entities),
             size=0,
             query=in_repo(repo_id),
-            aggs={k: _nested_agg(k, fields[k], after[k], page) for k in after},
+            aggs={
+                kind or "own": _activity_agg(
+                    kind if layout == "s3" else "", fields[kind], after[kind], page
+                )
+                for kind in after
+            },
         )
         requests += 1
         more = {}
-        for k in after:
-            found = resp["aggregations"][k]["human"]["c"]
-            _collect(times, found["buckets"])
+        for kind in after:
+            found = resp["aggregations"][kind or "own"]["human"]["c"]
+            for b in found["buckets"]:
+                times[b["key"]["who"]].add(epoch(b["key"]["t"]))
             if len(found["buckets"]) == page:
-                more[k] = found["after_key"]
+                more[kind] = found["after_key"]
         after = more
     return _finish(times), requests
 
 
-def _nested_agg(path: str, field: str, after: dict | None, page: int) -> dict:
-    """Each human's activity times in the issues and PRs themselves ("own") or in the
-    children nested under `path`"""
-    if path == "own":
-        prefix, scope = "", {"filter": {"match_all": {}}}
-    else:
-        prefix, scope = f"{path}.", {"nested": {"path": path}}
+def _activity_agg(path: str, field: str, after: dict | None, page: int) -> dict:
+    """Each human's times in `field`, of the documents themselves or of the children
+    nested under `path`"""
+    prefix = f"{path}." if path else ""
     keys = {"who": f"{prefix}author_id", "t": f"{prefix}{field}"}
     human = {
         "filter": all_of(
@@ -112,4 +93,6 @@ def _nested_agg(path: str, field: str, after: dict | None, page: int) -> dict:
         ),
         "aggs": {"c": {"composite": composite(keys, page, after)}},
     }
+    # Both hold {"human": ...}: every document matches, or its nested children
+    scope = {"nested": {"path": path}} if path else {"filter": {"match_all": {}}}
     return scope | {"aggs": {"human": human}}

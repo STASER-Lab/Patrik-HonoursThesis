@@ -174,7 +174,7 @@ def test_s3_activity_reads_every_page():
         return {"aggregations": out}
 
     es = SimpleNamespace(search=search)
-    assert contributors.nested(es, "dev", 10, page=2) == ({7: [1, 2, 3, 4]}, 2)
+    assert contributors.activity(es, "s3", "dev", 10, page=2) == ({7: [1, 2, 3, 4]}, 2)
 
 
 def test_q4_labels_first_time_by_earlier_activity():
@@ -195,7 +195,9 @@ def test_q4_labels_first_time_by_earlier_activity():
     }
 
 
-@pytest.mark.parametrize(("layout", "searches"), [("s1", 3), ("s2", 3), ("s3", 1)])
+@pytest.mark.parametrize(
+    ("layout", "searches"), [("s1", 3), ("s2", 3), ("s3", 1), ("s5", 2)]
+)
 def test_q4_fetches_the_pr_list_once(monkeypatch, layout, searches):
     calls = []
 
@@ -207,8 +209,7 @@ def test_q4_fetches_the_pr_list_once(monkeypatch, layout, searches):
         return {"hits": {"hits": [hit]}}
 
     times = {1: [contributors.epoch(PR["created_at"])]}
-    monkeypatch.setattr(contributors, "flat_indexes", lambda *a: (times, 2))
-    monkeypatch.setattr(contributors, "nested", lambda *a: (times, 2))
+    monkeypatch.setattr(contributors, "activity", lambda *a: (times, 2))
     es = SimpleNamespace(search=search)
     answer, requests = getattr(q4, layout)(es, "dev", 10)
     assert answer["first_time"] == {"prs": 1, "answered": 0, "median_seconds": None}

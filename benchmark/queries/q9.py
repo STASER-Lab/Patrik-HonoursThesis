@@ -16,6 +16,7 @@ from .common import (
     all_of,
     esql_rows,
     esql_window,
+    has_parent,
     in_window,
     index_name,
     per_month,
@@ -23,8 +24,7 @@ from .common import (
     window_filter,
 )
 
-# Elasticsearch's own limits: hits per page, and values in one `terms` filter
-PAGE = 10_000
+# Elasticsearch's own limit on the values in one `terms` filter
 MAX_TERMS = 65_536
 
 
@@ -91,7 +91,6 @@ def s1(es, tier: str, repo_id: int) -> tuple[dict, int]:
         all_of({"term": {"author_is_bot": True}}),
         ["pr_key"],
         "pr_key",
-        PAGE,
     )
     keys = [p["pr_key"] for p in prs]
     counts = _empty()
@@ -173,4 +172,26 @@ def s4(es, tier: str, repo_id: int) -> tuple[dict, int]:
     counts = _empty()
     for r in rows:
         counts[r["month"]][_opener(r["author_is_bot"])] = r["n"]
+    return _shape(counts), 1
+
+
+def s5(es, tier: str, repo_id: int) -> tuple[dict, int]:
+    resp = es.search(
+        index=index_name("s5", tier, "comment"),
+        size=0,
+        query=all_of(*_COMMENTS),
+        aggs={
+            "all": per_month("created_at"),
+            "on_bots": {
+                "filter": has_parent({"term": {"author_is_bot": True}}),
+                "aggs": {"m": per_month("created_at")},
+            },
+        },
+    )
+    counts = _empty()
+    for m in resp["aggregations"]["all"]["buckets"]:
+        counts[m["key_as_string"]]["human"] = m["doc_count"]
+    for m in resp["aggregations"]["on_bots"]["m"]["buckets"]:
+        counts[m["key_as_string"]]["bot"] = m["doc_count"]
+        counts[m["key_as_string"]]["human"] -= m["doc_count"]
     return _shape(counts), 1

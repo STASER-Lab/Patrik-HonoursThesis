@@ -10,8 +10,10 @@ from .common import (
     esql_window,
     in_repo,
     in_window,
+    index_name,
     index_names,
     per_month,
+    relation,
     window_filter,
 )
 
@@ -82,4 +84,28 @@ def s4(es, tier: str, repo_id: int) -> tuple[dict, int]:
     counts = _empty()
     for r in rows:
         counts[r["month"]][_kind(r["_index"])] = r["n"]
+    return _shape(counts), 1
+
+
+def s5(es, tier: str, repo_id: int) -> tuple[dict, int]:
+    resp = es.search(
+        index=index_name("s5", tier, "issue"),
+        size=0,
+        query=all_of(
+            in_repo(repo_id),
+            window_filter("created_at"),
+            relation("issue", "pull_request"),
+        ),
+        aggs={
+            "by_kind": {
+                "terms": {"field": "relation", "size": 2},
+                "aggs": {"per_month": per_month("created_at")},
+            }
+        },
+    )
+    counts = _empty()
+    for b in resp["aggregations"]["by_kind"]["buckets"]:
+        kind = "issues" if b["key"] == "issue" else "prs"
+        for m in b["per_month"]["buckets"]:
+            counts[m["key_as_string"]][kind] = m["doc_count"]
     return _shape(counts), 1
