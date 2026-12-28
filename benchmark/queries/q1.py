@@ -6,8 +6,6 @@ from collections import defaultdict
 
 from .common import (
     all_of,
-    esql_rows,
-    esql_window,
     in_repo,
     in_window,
     index_name,
@@ -73,18 +71,7 @@ def s3(es, tier: str, repo_id: int) -> tuple[dict, int]:
 
 
 def s4(es, tier: str, repo_id: int) -> tuple[dict, int]:
-    rows = esql_rows(
-        es,
-        f"""
-        FROM {index_names("s4", tier, "issue", "pull_request")} METADATA _index
-        | WHERE repo_id == {repo_id} AND {esql_window("created_at")}
-        | EVAL month = DATE_FORMAT("yyyy-MM", created_at)
-        | STATS n = COUNT(*) BY month, _index""",
-    )
-    counts = _empty()
-    for r in rows:
-        counts[r["month"]][_kind(r["_index"])] = r["n"]
-    return _shape(counts), 1
+    return _dsl(es, "s4", tier, repo_id)  # needs no join, so no ES|QL
 
 
 def s5(es, tier: str, repo_id: int) -> tuple[dict, int]:

@@ -47,7 +47,7 @@ def reference(data, repo_id: int) -> dict:
 
 
 def activity(es, layout: str, tier: str, repo_id: int, page: int = PAGE):
-    """`reference` from S1, S2, S3 or S5, as (answer, requests). One request aggregates
+    """`reference` from any layout, as (answer, requests). One request aggregates
     all kinds of activity, and is repeated only for those with more pages."""
     if layout == "s3":  # comments and reviews are nested in their parent
         fields = {"": "created_at", "comments": "created_at", "reviews": "submitted_at"}
