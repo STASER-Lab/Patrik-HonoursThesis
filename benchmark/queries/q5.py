@@ -8,7 +8,7 @@ from collections import Counter
 from datetime import UTC, datetime
 
 from . import contributors
-from .common import esql_rows, esql_window, index_names, share
+from .common import share
 
 LAST_COHORT = "2024-09"  # the last cohort whose 90-day follow-up ends within 2024
 FOLLOW_UP = 90 * 86_400  # seconds
@@ -54,23 +54,9 @@ def s3(es, tier: str, repo_id: int) -> tuple[dict, int]:
 
 
 def s4(es, tier: str, repo_id: int) -> tuple[dict, int]:
-    rows = esql_rows(
-        es,
-        f"""
-        FROM {index_names("s4", tier, *contributors.WRITTEN_AT)}
-        | WHERE repo_id == {repo_id} AND author_is_bot == false
-        | EVAL t = COALESCE(created_at, submitted_at)
-        | WHERE {esql_window("t")}
-        | KEEP author_id, t
-        | INLINE STATS first_at = MIN(t) BY author_id
-        | EVAL again = CASE(t > first_at AND t <= first_at + 90 days, 1, 0)
-        | STATS came_back = MAX(again) BY author_id, first_at
-        | EVAL cohort = DATE_FORMAT("yyyy-MM", first_at)
-        | WHERE cohort <= "{LAST_COHORT}"
-        | STATS newcomers = COUNT(*), returned = SUM(came_back) BY cohort
-        | SORT cohort""",
-    )
-    return {r["cohort"]: _row(r["newcomers"], r["returned"]) for r in rows}, 1
+    # Needs no join, so no ES|QL
+    times, n = contributors.activity(es, "s4", tier, repo_id)
+    return _cohorts(times), n
 
 
 def s5(es, tier: str, repo_id: int) -> tuple[dict, int]:
