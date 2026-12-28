@@ -229,8 +229,8 @@ def test_non_matches():
     assert find_references("prefix #1, unfixed #2, see #4, fixes, #5") == []
     assert find_references("Fixes #1, #2") == [("fix", None, 1)]
     assert find_references(None) == []
-    # Elasticsearch cannot store it as a number
     assert find_references("fixes #2904823942830498320948902") == []
+    assert find_references("fıx #1, FİX #2, reſolve #3, FIX #4") == [("fix", None, 4)]
 
 
 def test_add_links_types_targets_and_skips():
