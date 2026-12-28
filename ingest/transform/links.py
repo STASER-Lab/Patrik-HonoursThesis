@@ -13,11 +13,11 @@ from .fold import Folder, key
 
 KEYWORDS = ("close", "fix", "resolve")
 
-# People also type numbers too large for Elasticsearch to store (over 18 digits): these
-# are not links
+# People also type numbers too large for Elasticsearch to store (over 18 digits). (?a:)
+# limits the keywords to plain letters
 _REFERENCE = re.compile(
     r"""
-    (?<![\w-]) (?P<keyword> close[sd]? | fix(?:e[sd])? | resolve[sd]? ) \s*:?\s*
+    (?<![\w-]) (?P<keyword> (?a: close[sd]? | fix(?:e[sd])? | resolve[sd]? ) ) \s*:?\s*
     (?:
         https?://github\.com/ (?P<url_repo> [\w.-]+/[\w.-]+ )
         /(?:issues|pull)/ (?P<url_number> \d{1,18} )
