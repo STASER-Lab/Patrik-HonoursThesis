@@ -237,5 +237,14 @@
       "largest": 209470
     },
     "eligible": 1446
+  },
+  "1tb": {
+    "repos": {
+      "largest": 197275551
+    },
+    "sizes": {
+      "largest": 752095
+    },
+    "eligible": 14406
   }
 }
