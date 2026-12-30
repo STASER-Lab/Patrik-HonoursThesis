@@ -398,7 +398,8 @@ def _writes_file(path, ops_per_event):
     op = [{"index": {"_index": "s1-t-issue", "_id": "1"}}, '{"a": 1}']
     with open(path, "w") as f:
         for n in ops_per_event:
-            f.write(json.dumps({"event": "e", "ops": [op] * n}) + "\n")
+            line = {"event": "e", "ops": [op] * n, "bytes": 8 * n}
+            f.write(json.dumps(line) + "\n")
     return path
 
 
@@ -406,6 +407,14 @@ def test_batches_count_events_with_no_writes(tmp_path):
     path = _writes_file(tmp_path / "w.ndjson", [1, 0, 2, 0, 0])
     got = [(len(ops) // 2, n) for ops, n in run.batches(path, 2)]
     assert got == [(1, 2), (2, 2), (0, 1)]
+
+
+def test_batches_split_large_requests_and_keep_the_event_batches(tmp_path, monkeypatch):
+    monkeypatch.setattr(run, "MAX_BYTES", 16)  # two operations
+    path = _writes_file(tmp_path / "w.ndjson", [1, 1, 1, 0, 3, 1])
+    got = [(len(ops) // 2, n) for ops, n in run.batches(path, 4)]
+    # The first 4 events take two requests. One event is never split
+    assert got == [(2, 2), (1, 2), (3, 1), (1, 1)]
 
 
 def test_run_sends_batches_then_one_refresh_and_restores_refresh(tmp_path, monkeypatch):

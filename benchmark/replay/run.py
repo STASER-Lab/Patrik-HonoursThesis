@@ -23,19 +23,29 @@ from ingest.paths import tier_dir
 
 from .reset import BASE
 
+# Elasticsearch refuses requests over 100 MB (http.max_content_length). This counts the
+# documents only, and leaves room for the action lines
+MAX_BYTES = 90_000_000
+
 
 def batches(path: Path, batch_events: int) -> Iterator[tuple[list, int]]:
     """Yield (bulk operations, events) per `batch_events` events. Events with no
-    writes count towards the batch, so every layout gets the same event batches."""
-    ops, events = [], 0
+    writes count towards the batch, so every layout gets the same event batches. A
+    batch over MAX_BYTES is split between two events, in the same order."""
+    ops, events, size = [], 0, 0
     with open(path) as f:
-        for line in f:
-            for op in json.loads(line)["ops"]:
+        for position, line in enumerate(f, 1):
+            event = json.loads(line)
+            if ops and size + event["bytes"] > MAX_BYTES:
+                yield ops, events
+                ops, events, size = [], 0, 0
+            for op in event["ops"]:
                 ops += op  # action dict, then the source as a JSON string
             events += 1
-            if events == batch_events:
+            size += event["bytes"]
+            if position % batch_events == 0:
                 yield ops, events
-                ops, events = [], 0
+                ops, events, size = [], 0, 0
     if events:
         yield ops, events
 
