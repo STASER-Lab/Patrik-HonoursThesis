@@ -7,11 +7,13 @@ from .common import (
     HAS_CLOSING_LINK,
     HUMAN,
     all_of,
+    any_of,
     distinct,
     esql_rows,
     esql_window,
     has_child,
     human_prs,
+    in_index,
     in_repo,
     index_name,
     reference_prs,
@@ -65,20 +67,22 @@ def s2(es, tier: str, repo_id: int) -> tuple[dict, int]:
     resp = es.search(
         index=f"{prs},{links}",
         size=0,
-        query=in_repo(repo_id),
-        aggs={
-            "merged": {
-                "filter": all_of(
-                    {"term": {"_index": prs}}, window_filter("merged_at"), HUMAN
-                )
-            },
-            "closing": {
-                "filter": all_of(
-                    {"term": {"_index": links}},
+        query=all_of(
+            in_repo(repo_id),
+            any_of(
+                all_of(in_index(prs), window_filter("merged_at"), HUMAN),
+                all_of(
+                    in_index(links),
                     CLOSING_LINK,
                     window_filter("pr_merged_at"),
                     {"term": {"pr_author_is_bot": False}},
                 ),
+            ),
+        ),
+        aggs={
+            "merged": {"filter": in_index(prs)},
+            "closing": {
+                "filter": in_index(links),
                 "aggs": {"prs": distinct("pr_key")},
             },
         },

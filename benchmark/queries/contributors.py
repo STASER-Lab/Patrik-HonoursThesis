@@ -7,8 +7,10 @@ from __future__ import annotations
 from collections import defaultdict
 
 from .common import (
+    HUMAN,
     PAGE,
     all_of,
+    any_of,
     composite,
     in_repo,
     in_window,
@@ -51,28 +53,35 @@ def activity(es, layout: str, tier: str, repo_id: int, page: int = PAGE):
     all kinds of activity, and is repeated only for those with more pages."""
     if layout == "s3":  # comments and reviews are nested in their parent
         fields = {"": "created_at", "comments": "created_at", "reviews": "submitted_at"}
+        entities: tuple[str, ...] = ("issue", "pull_request")
+        # A child in the window can have a parent outside it, or a bot's, so only the
+        # aggregations can filter further
+        query = in_repo(repo_id)
     else:  # only reviews have a submitted_at, and they have no created_at
         fields = {"": "created_at", "reviews": "submitted_at"}
-    entities = ("issue", "pull_request") if layout == "s3" else tuple(WRITTEN_AT)
+        entities = tuple(WRITTEN_AT)
+        written = any_of(*(window_filter(f) for f in fields.values()))
+        query = all_of(in_repo(repo_id), HUMAN, written)
     times: dict = defaultdict(set)
     requests = 0
     after: dict = dict.fromkeys(fields)
     while after:
+        aggs = {}
+        for kind in after:
+            path = kind if layout == "s3" else ""
+            c = _times_agg(path, fields[kind], after[kind], page)
+            aggs[kind or "own"] = (
+                _humans_in_window(path, fields[kind], c) if layout == "s3" else c
+            )
         resp = es.search(
-            index=index_names(layout, tier, *entities),
-            size=0,
-            query=in_repo(repo_id),
-            aggs={
-                kind or "own": _activity_agg(
-                    kind if layout == "s3" else "", fields[kind], after[kind], page
-                )
-                for kind in after
-            },
+            index=index_names(layout, tier, *entities), size=0, query=query, aggs=aggs
         )
         requests += 1
         more = {}
         for kind in after:
-            found = resp["aggregations"][kind or "own"]["human"]["c"]
+            found = resp["aggregations"][kind or "own"]
+            if layout == "s3":
+                found = found["human"]["c"]
             for b in found["buckets"]:
                 times[b["key"]["who"]].add(epoch(b["key"]["t"]))
             if len(found["buckets"]) == page:
@@ -81,17 +90,23 @@ def activity(es, layout: str, tier: str, repo_id: int, page: int = PAGE):
     return _finish(times), requests
 
 
-def _activity_agg(path: str, field: str, after: dict | None, page: int) -> dict:
-    """Each human's times in `field`, of the documents themselves or of the children
-    nested under `path`"""
+def _times_agg(path: str, field: str, after: dict | None, page: int) -> dict:
+    """Each person's times in `field`. Documents without the field are skipped."""
     prefix = f"{path}." if path else ""
     keys = {"who": f"{prefix}author_id", "t": f"{prefix}{field}"}
+    return {"composite": composite(keys, page, after)}
+
+
+def _humans_in_window(path: str, field: str, agg: dict) -> dict:
+    """S3 only: `agg` over what humans wrote in the window, of the documents themselves
+    or of the children nested under `path`"""
+    prefix = f"{path}." if path else ""
     human = {
         "filter": all_of(
             {"term": {f"{prefix}author_is_bot": False}},
             window_filter(f"{prefix}{field}"),
         ),
-        "aggs": {"c": {"composite": composite(keys, page, after)}},
+        "aggs": {"c": agg},
     }
     # Both hold {"human": ...}: every document matches, or its nested children
     scope = {"nested": {"path": path}} if path else {"filter": {"match_all": {}}}

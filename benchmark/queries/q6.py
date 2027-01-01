@@ -12,11 +12,13 @@ from .common import (
     CLOSING_LINK,
     HAS_CLOSING_LINK,
     all_of,
+    any_of,
     distinct,
     esql_rows,
     esql_window,
     has_child,
     has_parent,
+    in_index,
     in_repo,
     in_window,
     index_name,
@@ -107,20 +109,22 @@ def s2(es, tier: str, repo_id: int) -> tuple[dict, int]:
     resp = es.search(
         index=f"{issues},{links}",
         size=0,
-        query=in_repo(repo_id),
-        aggs={
-            "closed": {
-                "filter": all_of(
-                    {"term": {"_index": issues}}, window_filter("closed_at")
-                )
-            },
-            "via_pr": {
-                "filter": all_of(
-                    {"term": {"_index": links}},
+        query=all_of(
+            in_repo(repo_id),
+            any_of(
+                all_of(in_index(issues), window_filter("closed_at")),
+                all_of(
+                    in_index(links),
                     CLOSING_LINK,
                     {"term": {"pr_merged": True}},
                     window_filter("issue_closed_at"),
                 ),
+            ),
+        ),
+        aggs={
+            "closed": {"filter": in_index(issues)},
+            "via_pr": {
+                "filter": in_index(links),
                 "aggs": {
                     "issues": distinct("issue_key")
                     | {

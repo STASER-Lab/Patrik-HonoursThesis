@@ -9,12 +9,15 @@ from .common import (
     HUMAN,
     NOT_PARENT_AUTHOR,
     all_of,
+    any_of,
     composite_all,
+    count_all,
     distinct,
     esql_rows,
     esql_window,
     has_parent,
     human_prs,
+    in_index,
     in_repo,
     index_name,
     reference_prs,
@@ -78,21 +81,23 @@ def s2(es, tier: str, repo_id: int) -> tuple[dict, int]:
     resp = es.search(
         index=f"{prs},{reviews}",
         size=0,
-        query=in_repo(repo_id),
-        aggs={
-            "merged": {
-                "filter": all_of(
-                    {"term": {"_index": prs}}, window_filter("merged_at"), HUMAN
-                )
-            },
-            "reviewed": {
-                "filter": all_of(
-                    {"term": {"_index": reviews}},
+        query=all_of(
+            in_repo(repo_id),
+            any_of(
+                all_of(in_index(prs), window_filter("merged_at"), HUMAN),
+                all_of(
+                    in_index(reviews),
                     window_filter("parent_merged_at"),
                     {"term": {"parent_author_is_bot": False}},
                     HUMAN,
                     NOT_PARENT_AUTHOR,
                 ),
+            ),
+        ),
+        aggs={
+            "merged": {"filter": in_index(prs)},
+            "reviewed": {
+                "filter": in_index(reviews),
                 "aggs": {"prs": distinct("pr_key")},
             },
         },
@@ -122,7 +127,6 @@ def s3(es, tier: str, repo_id: int) -> tuple[dict, int]:
 
 def s4(es, tier: str, repo_id: int) -> tuple[dict, int]:
     prs = index_name("s4", tier, "pull_request")
-    merged_in_window = esql_window("merged_at")
     reviewed = esql_rows(
         es,
         f"""
@@ -132,18 +136,13 @@ def s4(es, tier: str, repo_id: int) -> tuple[dict, int]:
         | KEEP pr_key, reviewer_id
         | LOOKUP JOIN {prs} ON pr_key
         | WHERE author_is_bot == false AND reviewer_id != author_id
-          AND {merged_in_window}
+          AND {esql_window("merged_at")}
         | STATS reviews = COUNT(*) BY pr_key
         | STATS reviewed = COUNT(*)""",
     )
-    merged = esql_rows(
-        es,
-        f"""
-        FROM {prs}
-        | WHERE repo_id == {repo_id} AND author_is_bot == false AND {merged_in_window}
-        | STATS merged = COUNT(*)""",
-    )
-    return _answer(merged[0]["merged"], reviewed[0]["reviewed"] if reviewed else 0), 2
+    # Needs no join, so no ES|QL
+    merged = count_all(es, prs, human_prs(repo_id, "merged_at"))
+    return _answer(merged, reviewed[0]["reviewed"] if reviewed else 0), 2
 
 
 def s5(es, tier: str, repo_id: int) -> tuple[dict, int]:

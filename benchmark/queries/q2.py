@@ -144,6 +144,27 @@ def _s3(es, tier: str, repo_id: int) -> tuple[dict, dict, int]:
     return prs, first, requests
 
 
+def _s4(es, tier: str, repo_id: int) -> tuple[dict, dict, int]:
+    # The PR list needs no join, so no ES|QL
+    prs, requests = _pr_list(es, "s4", tier, repo_id)
+    rows = esql_rows(
+        es,
+        f"""
+        FROM {index_names("s4", tier, "comment", "review")}
+        | WHERE repo_id == {repo_id} AND author_is_bot == false
+          AND (parent_type == "pr" OR parent_type IS NULL)
+        | EVAL pr_key = COALESCE(parent_key, pr_key),
+               responded_at = COALESCE(created_at, submitted_at)
+        | RENAME author_id AS responder_id
+        | KEEP pr_key, responder_id, responded_at
+        | LOOKUP JOIN {index_name("s4", tier, "pull_request")} ON pr_key
+        | WHERE author_is_bot == false AND responder_id != author_id
+          AND {esql_window("created_at")}
+        | STATS first_response = MIN(responded_at) BY pr_key""",
+    )
+    return prs, {r["pr_key"]: r["first_response"] for r in rows}, requests + 1
+
+
 def _s5(es, tier: str, repo_id: int) -> tuple[dict, dict, int]:
     prs, requests = _pr_list(es, "s5", tier, repo_id)
     buckets, n = composite_all(
@@ -176,9 +197,9 @@ def _s5(es, tier: str, repo_id: int) -> tuple[dict, dict, int]:
 def with_prs(
     layout: str, es, tier: str, repo_id: int
 ) -> tuple[dict, dict[str, dict], int]:
-    """(answer, PRs, requests) for every layout but S4. Q4 needs both the answer and the
-    PRs, and fetching the PRs again would time a request no client needs to make."""
-    fetch = {"s1": _s1, "s2": _s2, "s3": _s3, "s5": _s5}[layout]
+    """(answer, PRs, requests). Q4 needs both the answer and the PRs, and fetching the
+    PRs again would time a request no client needs to make."""
+    fetch = {"s1": _s1, "s2": _s2, "s3": _s3, "s4": _s4, "s5": _s5}[layout]
     prs, first, n = fetch(es, tier, repo_id)
     return _finish(prs, first), prs, n
 
@@ -199,34 +220,8 @@ def s3(es, tier: str, repo_id: int) -> tuple[dict, int]:
 
 
 def s4(es, tier: str, repo_id: int) -> tuple[dict, int]:
-    prs = index_name("s4", tier, "pull_request")
-    opened_in_window = esql_window("created_at")
-    answered = esql_rows(
-        es,
-        f"""
-        FROM {index_names("s4", tier, "comment", "review")}
-        | WHERE repo_id == {repo_id} AND author_is_bot == false
-          AND (parent_type == "pr" OR parent_type IS NULL)
-        | EVAL pr_key = COALESCE(parent_key, pr_key),
-               responded_at = COALESCE(created_at, submitted_at)
-        | RENAME author_id AS responder_id
-        | KEEP pr_key, responder_id, responded_at
-        | LOOKUP JOIN {prs} ON pr_key
-        | WHERE author_is_bot == false AND responder_id != author_id
-          AND {opened_in_window}
-        | STATS first_response = MIN(responded_at) BY pr_key, created_at
-        | EVAL seconds = DATE_DIFF("seconds", created_at, first_response)
-        | KEEP pr_key, seconds""",
-    )
-    opened = esql_rows(
-        es,
-        f"""
-        FROM {prs}
-        | WHERE repo_id == {repo_id} AND author_is_bot == false AND {opened_in_window}
-        | KEEP pr_key""",
-    )
-    seconds = {row["pr_key"]: row["seconds"] for row in answered}
-    return {k: seconds.get(k) for k in sorted(row["pr_key"] for row in opened)}, 2
+    answer, _, n = with_prs("s4", es, tier, repo_id)
+    return answer, n
 
 
 def s5(es, tier: str, repo_id: int) -> tuple[dict, int]:

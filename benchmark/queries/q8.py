@@ -10,12 +10,15 @@ import re
 from .common import (
     HUMAN,
     all_of,
+    any_of,
     composite_all,
+    count_all,
     distinct,
     esql_rows,
     esql_window,
     has_child,
     human_prs,
+    in_index,
     in_repo,
     index_name,
     reference_prs,
@@ -96,22 +99,24 @@ def s2(es, tier: str, repo_id: int) -> tuple[dict, int]:
     resp = es.search(
         index=f"{prs},{comments}",
         size=0,
-        query=in_repo(repo_id),
-        aggs={
-            "opened": {
-                "filter": all_of(
-                    {"term": {"_index": prs}}, window_filter("created_at"), HUMAN
-                )
-            },
-            "mentioning": {
-                "filter": all_of(
-                    {"term": {"_index": comments}},
+        query=all_of(
+            in_repo(repo_id),
+            any_of(
+                all_of(in_index(prs), window_filter("created_at"), HUMAN),
+                all_of(
+                    in_index(comments),
                     {"term": {"parent_type": "pr"}},
                     window_filter("parent_created_at"),
                     {"term": {"parent_author_is_bot": False}},
                     HUMAN,
                     {"match": {"body": WORD}},
                 ),
+            ),
+        ),
+        aggs={
+            "opened": {"filter": in_index(prs)},
+            "mentioning": {
+                "filter": in_index(comments),
                 "aggs": {"prs": distinct("parent_key")},
             },
         },
@@ -143,7 +148,6 @@ def s3(es, tier: str, repo_id: int) -> tuple[dict, int]:
 
 def s4(es, tier: str, repo_id: int) -> tuple[dict, int]:
     prs = index_name("s4", tier, "pull_request")
-    human_pr = f"author_is_bot == false AND {esql_window('created_at')}"
     mentioning = esql_rows(
         es,
         f"""
@@ -153,20 +157,13 @@ def s4(es, tier: str, repo_id: int) -> tuple[dict, int]:
         | RENAME parent_key AS pr_key
         | KEEP pr_key
         | LOOKUP JOIN {prs} ON pr_key
-        | WHERE {human_pr}
+        | WHERE author_is_bot == false AND {esql_window("created_at")}
         | STATS comments = COUNT(*) BY pr_key
         | STATS mentioning = COUNT(*)""",
     )
-    opened = esql_rows(
-        es,
-        f"""
-        FROM {prs}
-        | WHERE repo_id == {repo_id} AND {human_pr}
-        | STATS prs = COUNT(*)""",
-    )
-    return _answer(
-        opened[0]["prs"], mentioning[0]["mentioning"] if mentioning else 0
-    ), 2
+    # Needs no join, so no ES|QL
+    opened = count_all(es, prs, human_prs(repo_id, "created_at"))
+    return _answer(opened, mentioning[0]["mentioning"] if mentioning else 0), 2
 
 
 def s5(es, tier: str, repo_id: int) -> tuple[dict, int]:

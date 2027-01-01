@@ -119,6 +119,15 @@ Together they cover six kinds of access: a single entity (Q1), one hop from a pa
 
 Each query has a Python reference that computes the answer straight from the records, plus one implementation per layout using the Elasticsearch Query DSL or ES\|QL. Every layout must return exactly the reference answer. `common.py` holds helpers shared by several queries, such as the query window (2024), filters and pagination. `contributors.py` collects each person's activity times in a repository, which the first-time contributor queries build on.
 
+The layouts are queried by the same rules, so that a difference between them comes from the layout and not from how its query was written:
+
+- **Filters go in the main query.** Everything that limits which documents are read is there, not inside an aggregation. S3 is the exception: a comment in the window can sit in a pull request opened outside it, so its nested documents are filtered in the aggregation.
+- **Distinct values are counted from the matching documents.** S2 counts pull requests and issues with a `terms` aggregation. By default, it goes through every value in the index, so a question about one repository took longer as the tier grew. The `map` execution hint avoids this.
+- **ES\|QL is used only for joins.** In S4, a request that needs no join uses the Query DSL, like every other layout.
+- **Each layout uses its own joins.** S1 joins in the client, S2 reads its copied fields, S3 its nested documents, S4 `LOOKUP JOIN` and S5 `has_parent` and `has_child`.
+
+Tests check the first three rules.
+
 ### Tools
 
 `check_answers.py` runs every query on every layout and checks each answer against its Python reference. Each result is a pass, a fail, or a limit: by default, ES\|QL returns at most 10,000 rows, so on large repositories S4 cannot answer some queries exactly. That is recorded as a limit of the layout rather than an error. Results are saved so checks can be inspected in more detail.

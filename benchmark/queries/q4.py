@@ -9,13 +9,7 @@ from __future__ import annotations
 import statistics
 
 from . import contributors, q2
-from .common import (
-    esql_rows,
-    esql_window,
-    index_name,
-    index_names,
-    reference_prs,
-)
+from .common import reference_prs
 
 
 def _answer(first_time: dict[str, bool], responses: dict) -> dict:
@@ -68,25 +62,7 @@ def s3(es, tier: str, repo_id: int) -> tuple[dict, int]:
 
 
 def s4(es, tier: str, repo_id: int) -> tuple[dict, int]:
-    responses, n = q2.s4(es, tier, repo_id)
-    rows = esql_rows(
-        es,
-        f"""
-        FROM {index_names("s4", tier, *contributors.WRITTEN_AT)} METADATA _index
-        | WHERE repo_id == {repo_id} AND author_is_bot == false
-        | EVAL t = COALESCE(created_at, submitted_at)
-        | WHERE {esql_window("t")}
-        | KEEP _index, pr_key, author_id, t
-        | INLINE STATS first_at = MIN(t) BY author_id
-        | WHERE _index == "{index_name("s4", tier, "pull_request")}"
-        | EVAL first_time = first_at == t
-        | KEEP pr_key, first_time""",
-    )
-    # first_at == t counts same-second activity as first-time, as _first_time does
-    first_time = {
-        r["pr_key"]: r["first_time"] for r in rows if r["pr_key"] in responses
-    }
-    return _answer(first_time, responses), n + 1
+    return _dsl(es, "s4", tier, repo_id)
 
 
 def s5(es, tier: str, repo_id: int) -> tuple[dict, int]:
