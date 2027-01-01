@@ -122,10 +122,11 @@ Each query has a Python reference that computes the answer straight from the rec
 The layouts are queried by the same rules, so that a difference between them comes from the layout and not from how its query was written:
 
 - **Filters go in the main query.** Everything that limits which documents are read is there, not inside an aggregation. S3 is the exception: a comment in the window can sit in a pull request opened outside it, so its nested documents are filtered in the aggregation.
+- **Distinct values are counted from the matching documents.** S2 counts pull requests and issues with a `terms` aggregation. By default, it goes through every value in the index, so a question about one repository took longer as the tier grew. The `map` execution hint avoids this.
 - **ES\|QL is used only for joins.** In S4, a request that needs no join uses the Query DSL, like every other layout.
 - **Each layout uses its own joins.** S1 joins in the client, S2 reads its copied fields, S3 its nested documents, S4 `LOOKUP JOIN` and S5 `has_parent` and `has_child`.
 
-A test checks the first two rules for Q1 to Q8 in every layout.
+Tests check the first three rules.
 
 ### Tools
 

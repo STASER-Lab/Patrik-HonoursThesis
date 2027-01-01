@@ -8,6 +8,7 @@ from benchmark.queries.common import (
     ESQL_LIMIT,
     EsqlRowLimit,
     composite_all,
+    distinct,
     esql_rows,
     search_all,
 )
@@ -402,12 +403,17 @@ def _holds(node, name: str) -> bool:
     return isinstance(node, list) and any(_holds(v, name) for v in node)
 
 
+def test_distinct_reads_only_the_matching_documents():
+    """The default reads every value in the index, which made S2 slower as tiers grew"""
+    assert distinct("pr_key")["terms"]["execution_hint"] == "map"
+
+
 @pytest.mark.parametrize("layout", LAYOUTS)
 @pytest.mark.parametrize("query", QUERIES)
 def test_layouts_are_queried_by_the_same_rules(query, layout):
-    """A date filter inside an aggregation can cost more as the whole index grows, which
-    looks like a property of the layout. Only S3 needs one, because a nested child and
-    its parent are in the window independently."""
+    """Or a difference between queries looks like one between layouts. Only S3 needs a
+    date filter inside an aggregation, because a nested child and its parent are in the
+    window independently."""
     searches, esql = _requests(query, layout)
     assert searches or esql
     for search in searches:
