@@ -65,6 +65,14 @@ def all_of(*filters: dict) -> dict:
     return {"bool": {"filter": list(filters)}}
 
 
+def any_of(*filters: dict) -> dict:
+    return {"bool": {"should": list(filters), "minimum_should_match": 1}}
+
+
+def in_index(name: str) -> dict:
+    return {"term": {"_index": name}}
+
+
 def in_repo(repo_id: int) -> dict:
     return {"term": {"repo_id": repo_id}}
 
@@ -140,6 +148,12 @@ def search_all(
         if len(batch) < page:
             return docs, requests
         after = batch[-1]["sort"]
+
+
+def count_all(es, index: str, query: dict) -> int:
+    """How many documents match `query`, in one request"""
+    resp = es.search(index=index, size=0, track_total_hits=True, query=query)
+    return resp["hits"]["total"]["value"]
 
 
 def composite(keys: dict[str, str], page: int, after: dict | None) -> dict:

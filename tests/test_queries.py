@@ -1,3 +1,4 @@
+import importlib
 from types import SimpleNamespace
 
 import pytest
@@ -10,6 +11,8 @@ from benchmark.queries.common import (
     esql_rows,
     search_all,
 )
+from benchmark.repositories import QUERIES
+from ingest.load.mappings import LAYOUTS
 
 from .factories import write_records
 
@@ -360,3 +363,56 @@ def test_q9_counts_comments_over_every_repository(tmp_path):
         "2024-04": {"human": 1, "bot": 0},
     }
     assert q9.informative(answer)
+
+
+class _Empty(dict):
+    """An aggregation result with nothing in it, whatever its name"""
+
+    def __missing__(self, key):
+        empty = {"buckets": [], "doc_count": 0, "value": None}
+        return empty[key] if key in empty else _Empty()
+
+
+def _requests(query: str, layout: str) -> tuple[list[dict], list[str]]:
+    """The searches and the ES|QL that one query sends, when nothing matches"""
+    searches, esql = [], []
+
+    def search(**kw):
+        searches.append(kw)
+        hits = {"hits": [], "total": {"value": 0}}
+        return {"hits": hits, "aggregations": _Empty()}
+
+    def run_esql(query):
+        esql.append(query)
+        names = ("merged", "closing")
+        return {"columns": [{"name": n} for n in names], "values": [[0, 0]]}
+
+    es = SimpleNamespace(search=search, esql=SimpleNamespace(query=run_esql))
+    module = importlib.import_module(f"benchmark.queries.{query}")
+    try:
+        getattr(module, layout)(es, "dev", 10)
+    except KeyError:  # the made-up ES|QL row lacks this query's columns
+        assert esql
+    return searches, esql
+
+
+def _holds(node, name: str) -> bool:
+    if isinstance(node, dict):
+        return name in node or any(_holds(v, name) for v in node.values())
+    return isinstance(node, list) and any(_holds(v, name) for v in node)
+
+
+@pytest.mark.parametrize("layout", LAYOUTS)
+@pytest.mark.parametrize("query", QUERIES)
+def test_layouts_are_queried_by_the_same_rules(query, layout):
+    """A date filter inside an aggregation can cost more as the whole index grows, which
+    looks like a property of the layout. Only S3 needs one, because a nested child and
+    its parent are in the window independently."""
+    searches, esql = _requests(query, layout)
+    assert searches or esql
+    for search in searches:
+        assert _holds(search["query"], "repo_id")
+        if layout != "s3":
+            assert not _holds(search.get("aggs", {}), "range")
+    assert not esql or layout == "s4"
+    assert all("LOOKUP JOIN" in q for q in esql), "needs no join, so no ES|QL"
